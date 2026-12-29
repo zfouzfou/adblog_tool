@@ -37,6 +37,7 @@ type fakeADB struct {
 	fails     map[string]int
 	watchers  []net.Conn
 	watchConn int
+	cleanups  int
 }
 
 func newFakeADB(t *testing.T) *fakeADB {
@@ -204,6 +205,14 @@ func (f *fakeADB) handle(c net.Conn) {
 				_ = writeProto(c, "unknown service")
 				return
 			}
+			cmd, isCleanup := unwrapStreamCmd(cmd)
+			if isCleanup {
+				_, _ = io.WriteString(c, "OKAY")
+				f.mu.Lock()
+				f.cleanups++
+				f.mu.Unlock()
+				return
+			}
 			key := mode + "|" + serial + "|" + cmd
 			f.mu.Lock()
 			msg, bad := f.fail[serial+"|"+cmd]
@@ -230,6 +239,32 @@ func (f *fakeADB) handle(c net.Conn) {
 			return
 		}
 	}
+}
+
+// unwrapStreamCmd removes the PID-recording wrapper (wrapStreamCommand) and
+// recognizes the cleanup command, so tests keep asserting on the raw cmd.
+func unwrapStreamCmd(cmd string) (string, bool) {
+	if strings.HasPrefix(cmd, "if [ -s /tmp/adblog_") {
+		return "", true
+	}
+	if !strings.HasPrefix(cmd, "echo $$ >/tmp/adblog_") {
+		return cmd, false
+	}
+	const marker = "exec sh -c '"
+	i := strings.Index(cmd, marker)
+	if i < 0 {
+		return cmd, false
+	}
+	s := cmd[i+len(marker):]
+	s = strings.TrimSuffix(s, "'")
+	s = strings.ReplaceAll(s, `'\''`, "'")
+	return s, false
+}
+
+func (f *fakeADB) cleanupCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.cleanups
 }
 
 func (f *fakeADB) stream(c net.Conn, mode, serial, cmd string) {
@@ -1276,6 +1311,43 @@ func TestStatusProblems(t *testing.T) {
 		}
 		return false
 	})
+}
+
+// The device side command is wrapped so its PID is recorded, and a cleanup
+// command is sent whenever a stream stops (device offline, stream removed,
+// shutdown) so no orphan logread/log process is left behind.
+func TestDeviceProcWrapAndCleanup(t *testing.T) {
+	if got, want := wrapStreamCommand("logread", "logread -f"),
+		"echo $$ >/tmp/adblog_logread.pid 2>/dev/null; exec sh -c 'logread -f'"; got != want {
+		t.Fatalf("wrapStreamCommand = %q, want %q", got, want)
+	}
+	// single quotes inside the command must be escaped, not break the wrapper
+	got := wrapStreamCommand("x", "echo it's ok")
+	if got != `echo $$ >/tmp/adblog_x.pid 2>/dev/null; exec sh -c 'echo it'\''s ok'` {
+		t.Fatalf("quote escaping broken: %q", got)
+	}
+	if c := cleanupStreamCommand("logread"); !strings.Contains(c, "/tmp/adblog_logread.pid") || !strings.Contains(c, "kill") || !strings.Contains(c, "rm -f") {
+		t.Fatalf("cleanup command = %q", c)
+	}
+
+	f := newFakeADB(t)
+	cfg := testConfig(f.addr, t.TempDir())
+	m, _, cancel := startTestManager(t, cfg)
+	waitFor(t, "watcher", func() bool { return f.watchConnCount() >= 1 })
+	f.setDevice("DEV_P", "device")
+	waitFor(t, "logstream running", func() bool { return f.totalCount("exec|DEV_P|logread -f") == 1 })
+	before := f.cleanupCount()
+
+	// stream removed by a config save -> cleanup must be sent
+	next := cloneConfig(cfg)
+	next.Streams = []StreamConfig{{Name: "kmsg", Cmd: "cat /proc/kmsg", Timeout: "0"}}
+	m.ApplyConfig(applyCfg(t, m, next))
+	waitFor(t, "cleanup on stream removal", func() bool { return f.cleanupCount() > before })
+
+	// graceful shutdown (Ctrl+C / console close) -> cleanup for the remaining stream
+	before = f.cleanupCount()
+	cancel()
+	waitFor(t, "cleanup on shutdown", func() bool { return f.cleanupCount() > before })
 }
 
 // Turning auto_restart on from the web console must work without restarting

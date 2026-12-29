@@ -23,7 +23,8 @@ An always-on ADB log collector for OpenWrt devices: zero third-party dependencie
 - **连接/掉线/换文件标记（默认开）**：`===== [adblog] <时间> CONNECTED / DISCONNECTED / RECONNECTED / NEW FILE / FINISHED =====` 写入对应日志文件（写前若上一行未以 `\n` 结尾会先补 `\n`）。
 - **一次性命令只跑一次**：`dmesg`、`df -Th && mount` 这类非阻塞命令执行完退出后，该流标记为"已抓完"并停止，不会重复执行（只有改配置/保存/设备重插才会重新跑）。
 - **周期快照流（`interval`）**：`interval` 以**秒**为单位（JSON 数字，默认 `0` = 不重复）；填 `10` 后非阻塞命令每 10 秒重新执行一次（每轮输出前写一行 `===== [adblog] ... RUN (stream=..., cmd="...") =====` 标记），流状态保持"抓取中"、不会变 done；`0` 则维持原语义。
-- **优雅退出**：`Ctrl+C` / `SIGTERM` → 取消所有流 → 最后一次 Flush+Sync+Close 后退出（最多等 `exit_timeout` 默认 20s）。每 `sync`（默认 20s）自动 Flush+fsync。
+- **优雅退出**：`Ctrl+C` / `SIGTERM` / `SIGHUP` / **直接关闭 Windows 控制台窗口** → 取消所有流 → 最后一次 Flush+Sync+Close → 清理设备侧命令后退出（最多等 `exit_timeout` 默认 20s；关窗口时 Windows 只给约 5s，处理器最多等 4s）。每 `sync`（默认 20s）自动 Flush+fsync。
+- **设备侧不留孤儿进程**：每条流在设备上以 `echo $$ >/tmp/adblog_<流名>.pid 2>/dev/null; exec sh -c '<cmd>'` 启动（`$$` 经 `exec` 后就是真正跑命令的进程 PID），断开/超时重连/删除流/优雅退出时都会发一条 `kill $(cat pid)` 的清理命令；被强杀（任务管理器结束任务、断电）后，下一次该流启动时也会先按 pid 文件清掉上一轮残留。
 - **adb server 自愈**：可选 `auto_restart`：连续 `restart_threshold` 次连不上 adb server 时执行一次 `adb start-server`，带冷却防抖（并发流不会风暴拉起）。
 
 ### 快速开始
@@ -246,12 +247,13 @@ go test -race -count=1 ./...     # 含假 ADB server 的集成测试
 
 ### 常见问题
 
-- **关闭窗口 vs Ctrl+C**：直接关控制台窗口 = 强制结束进程，内存缓冲里最多 `sync`（默认 20s）的数据会丢失，也没有 `shutdown` 记录。用 `Ctrl+C`（或发 `SIGTERM`）才会走 Flush+Sync+Close 的优雅退出。
+- **关闭窗口 vs Ctrl+C**：现在两者都走优雅退出（Windows 的 `CTRL_CLOSE_EVENT` 被接管，等价于 Ctrl+C：Flush+Sync+Close 并清理设备侧命令；Windows 约 5 秒后强杀，所以处理器最多等 4 秒，`Ctrl+C` 更稳）。只有**被强杀/断电**（任务管理器“结束任务”、`taskkill /F`、拔电源）才来不及收尾，此时设备上可能残留 `logread -f`，但下一次该流启动会按 `/tmp/adblog_<流名>.pid` 清掉旧进程。
 - **改了配置后旧流还在旧目录？** 改 `out_dir` 前缀会重启所有流；改其它项不会动目录。
 - **为什么 df/dmesg 只抓一次？** 它们是非阻塞命令，按语义只执行一次并标记"已抓完"。想重跑：再保存一次配置，或改一下该流的 `cmd`。
 - **想让 df/dmesg 定期抓怎么办？** 在流的 `interval` 里填秒数（如 `10`）即可：每 10 秒执行一次并追加到同一个日志文件，每轮输出前会有 `RUN` 标记；流保持"抓取中"。
 - **设备没抓到 / 没有 online 事件？** 确认 adb server 地址、设备状态是 `device`（`offline/unauthorized` 不会拉起），以及 `watch` 是否开启 / `serials` 白名单是否包含该设备。
 - **Windows 上被占用无法覆盖 exe**：先退出正在运行的实例再替换。
+- **升级前遗留的孤儿进程**：旧版本启动的 `logread -f` 不在 pid 文件管理范围内，升级后请手动清一次（如 `kill $(pidof logread)` 或按 `ps` 逐个 kill）；之后由本工具自动管理。
 
 ---
 
@@ -270,7 +272,8 @@ go test -race -count=1 ./...     # 含假 ADB server 的集成测试
 - **Event markers (on by default)**: `===== [adblog] <time> CONNECTED / DISCONNECTED / RECONNECTED / NEW FILE / FINISHED =====` written into the log file (a `\n` is added first if the previous line was incomplete).
 - **One-shot commands run once**: non-blocking commands (`dmesg`, `df -Th && mount`, ...) finish and the stream is marked `done` instead of being executed again and again. Re-run happens only on config save or device replug.
 - **Periodic snapshot streams (`interval`)**: `interval` is in **seconds** (a JSON number, default `0` = no repeat). With `10` a non-blocking command is executed again every 10s (each run is prefixed with a `===== [adblog] ... RUN (stream=..., cmd="...") =====` marker) and the stream stays `up`, never `done`. `0` keeps the original behaviour.
-- **Graceful shutdown**: `Ctrl+C` / `SIGTERM` cancels every stream, does a final Flush+Sync+Close and exits (bounded by `exit_timeout`, 20s default). Periodic Flush+fsync every `sync` (20s default).
+- **Graceful shutdown**: `Ctrl+C` / `SIGTERM` / `SIGHUP` / **closing the Windows console window** cancels every stream, does a final Flush+Sync+Close, cleans up the device side commands and exits (bounded by `exit_timeout`, 20s default; on window close Windows only allows ~5s, the handler waits up to 4s). Periodic Flush+fsync every `sync` (20s default).
+- **No orphan processes on the device**: every stream is started as `echo $$ >/tmp/adblog_<stream>.pid 2>/dev/null; exec sh -c '<cmd>'` (`$$` becomes the PID of the command after `exec`); on disconnect, idle-timeout reconnect, stream removal and graceful exit a `kill $(cat pid)` cleanup command is sent. After a hard kill (Task Manager end task, power loss) the next start of that stream kills the previous PID from the pid file first.
 - **adb server self-healing**: optional `auto_restart` runs `adb start-server` once after `restart_threshold` consecutive failures, with a cooldown so concurrent streams cannot storm it.
 
 ### Quick start
@@ -428,8 +431,9 @@ The tool only needs two things: **a running adb server** and **adbd on the devic
 
 ### FAQ
 
-- **Closing the window vs Ctrl+C**: closing the console window kills the process abruptly; up to `sync` (20s) of buffered data is lost and there is no shutdown record. Use `Ctrl+C` / `SIGTERM` for the graceful Flush+Sync+Close path.
+- **Closing the window vs Ctrl+C**: both now take the graceful path (Windows `CTRL_CLOSE_EVENT` is handled like Ctrl+C: Flush+Sync+Close plus device side cleanup; Windows kills the process after ~5s, so the handler waits at most 4s — Ctrl+C remains the safest). Only a hard kill / power loss (Task Manager end task, `taskkill /F`) skips cleanup; leftovers are removed on the next start of that stream via `/tmp/adblog_<stream>.pid`.
 - **Why do `df` / `dmesg` run only once?** They are non-blocking commands; the stream is marked `done` after exit. Save the config again (or edit the stream) to re-run.
 - **How to run `df` / `dmesg` periodically?** Set `interval` on the stream to a number of seconds (e.g. `10`): the command re-runs every interval, appending to the same log file with a `RUN` marker before each run while the stream stays `up`.
 - **No device / no online event?** Check the adb server address, that the device state is `device` (`offline/unauthorized` are ignored), `watch` is enabled or the serial is in `serials`.
 - **Cannot overwrite `adblog.exe` on Windows**: stop the running instance first.
+- **Orphans left by older versions**: `logread -f` processes started by builds without PID tracking are not in the pid file; clean them once manually (e.g. `kill $(pidof logread)`); from then on the collector manages them.

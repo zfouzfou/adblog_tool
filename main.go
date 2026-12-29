@@ -1081,6 +1081,33 @@ type deviceEntry struct {
 	streams map[string]*streamHandle
 }
 
+// streamPidPath is where the device side records the PID of the command it is
+// running for a stream, so a disconnect, a graceful exit or the next start can
+// kill it instead of leaving orphan processes behind.
+func streamPidPath(name string) string {
+	return "/tmp/adblog_" + safeName(name) + ".pid"
+}
+
+// shellQuote wraps s in single quotes for sh -c (escaping embedded quotes).
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// wrapStreamCommand makes the device record the command's PID before running
+// it: "echo $$ >/tmp/adblog_x.pid; exec sh -c '<cmd>'". The outer shell execs
+// sh (same PID), which in turn usually execs a simple command, so killing the
+// recorded PID stops the log command itself.
+func wrapStreamCommand(name, cmd string) string {
+	return fmt.Sprintf("echo $$ >%s 2>/dev/null; exec sh -c %s", streamPidPath(name), shellQuote(cmd))
+}
+
+// cleanupStreamCommand kills the device side process recorded for a stream and
+// removes the PID file (silent no-op when it is missing or already dead).
+func cleanupStreamCommand(name string) string {
+	p := streamPidPath(name)
+	return fmt.Sprintf("if [ -s %s ]; then kill $(cat %s) 2>/dev/null; rm -f %s; fi", p, p, p)
+}
+
 type Manager struct {
 	root  context.Context
 	wg    sync.WaitGroup
@@ -1621,6 +1648,8 @@ func (m *Manager) runStream(ctx context.Context, serial, name string, rt *runtim
 		if rw != nil {
 			rw.Close()
 		}
+		// never leave the device side command running after we stop
+		m.cleanupDeviceProc(serial, name)
 	}()
 	for {
 		if ctx.Err() != nil {
@@ -1631,6 +1660,8 @@ func (m *Manager) runStream(ctx context.Context, serial, name string, rt *runtim
 		if rs == nil {
 			return // stream was removed by a hot reload
 		}
+		// drop a command left over from a previous attempt / previous run
+		m.cleanupDeviceProc(serial, name)
 		if rw == nil {
 			w, err := newRotatingWriter(m, serial, rs, rt, st)
 			if err != nil {
@@ -1735,6 +1766,42 @@ func (m *Manager) probeDeviceState(ctx context.Context, serial string) (string, 
 
 // streamOnce runs one connection lifetime: transport + service handshake and a
 // raw byte copy loop with a reused buffer and per-read deadline.
+// cleanupDeviceProc kills the device side command started for this stream. It
+// uses its own short timeout and no backoff/diagnostic accounting, so it also
+// works while shutting down or when the stream context is already cancelled.
+func (m *Manager) cleanupDeviceProc(serial, name string) {
+	rt := m.rt.Load()
+	if rt == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	conn, err := dialADB(ctx, rt.server, rt.dialTimeout)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	if err := adbSend(conn, "host:transport:"+serial); err != nil {
+		return
+	}
+	if err := adbReadStatus(conn); err != nil {
+		return
+	}
+	cmd := cleanupStreamCommand(name)
+	service := "exec:" + cmd
+	if !rt.useExec {
+		service = "shell:" + cmd
+	}
+	if err := adbSend(conn, service); err != nil {
+		return
+	}
+	if err := adbReadStatus(conn); err != nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(conn, 4096))
+}
+
 func (m *Manager) streamOnce(ctx context.Context, rw *RotatingWriter, serial string, rs *resolvedStream, rt *runtimeConfig, buf []byte, st *statEntry) (bool, error) {
 	conn, err := dialADB(ctx, rt.server, rt.dialTimeout)
 	if err != nil {
@@ -1759,9 +1826,10 @@ func (m *Manager) streamOnce(ctx context.Context, rw *RotatingWriter, serial str
 	if err := adbReadStatus(conn); err != nil {
 		return false, err
 	}
-	service := "exec:" + rs.cmd
+	wrapped := wrapStreamCommand(rs.name, rs.cmd)
+	service := "exec:" + wrapped
 	if !rt.useExec {
-		service = "shell:" + rs.cmd
+		service = "shell:" + wrapped
 	}
 	if err := adbSend(conn, service); err != nil {
 		return false, err
@@ -2411,8 +2479,12 @@ func main() {
 			cfg.HostTS = *hostTS
 		}
 	})
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
+	// Closing the console window (Windows) must take the same graceful path as
+	// Ctrl+C, otherwise device side commands would be left running.
+	exitDone := make(chan struct{})
+	installCloseHandler(stop, exitDone)
 
 	cfg.OutDir = normalizeOutPrefix(cfg.OutDir)
 	m := newManager(ctx)
@@ -2455,4 +2527,5 @@ func main() {
 	}
 	m.Shutdown()
 	logf("shutdown: done")
+	close(exitDone)
 }
