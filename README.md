@@ -22,7 +22,7 @@ An always-on ADB log collector for OpenWrt devices: zero third-party dependencie
 - **宿主机时间戳（默认开）**：每行开头插入 `[2026-12-29 11:09:25.492] `，按 `\n` 状态机处理跨 TCP chunk 的断行，绝不在一行中间误插。
 - **连接/掉线/换文件标记（默认开）**：`===== [adblog] <时间> CONNECTED / DISCONNECTED / RECONNECTED / NEW FILE / FINISHED =====` 写入对应日志文件（写前若上一行未以 `\n` 结尾会先补 `\n`）。
 - **一次性命令只跑一次**：`dmesg`、`df -Th && mount` 这类非阻塞命令执行完退出后，该流标记为"已抓完"并停止，不会重复执行（只有改配置/保存/设备重插才会重新跑）。
-- **周期快照流（`interval`）**：给流填 `interval`（如 `10s`）后，非阻塞命令会按固定周期反复执行（每轮输出前写一行 `===== [adblog] ... RUN (stream=..., cmd="...") =====` 标记），流状态保持"抓取中"、不会变 done；`interval` 留空则维持原语义。
+- **周期快照流（`interval`）**：`interval` 以**秒**为单位（JSON 数字，默认 `0` = 不重复）；填 `10` 后非阻塞命令每 10 秒重新执行一次（每轮输出前写一行 `===== [adblog] ... RUN (stream=..., cmd="...") =====` 标记），流状态保持"抓取中"、不会变 done；`0` 则维持原语义。
 - **优雅退出**：`Ctrl+C` / `SIGTERM` → 取消所有流 → 最后一次 Flush+Sync+Close 后退出（最多等 `exit_timeout` 默认 20s）。每 `sync`（默认 20s）自动 Flush+fsync。
 - **adb server 自愈**：可选 `auto_restart`：连续 `restart_threshold` 次连不上 adb server 时执行一次 `adb start-server`，带冷却防抖（并发流不会风暴拉起）。
 
@@ -145,7 +145,7 @@ GOOS=darwin  GOARCH=arm64 go build -ldflags="-s -w" -o adblog-darwin-arm64 .
 | `name` | 流名称（也是子目录名，自动做非法字符替换；重名自动加 `_2`、`_3`） |
 | `cmd` | 在设备上执行的命令 |
 | `timeout` | 该流空闲超时；留空=继承全局；`0`=不做空闲判定 |
-| `interval` | 重复执行间隔（如 `10s`）；填了之后这条非阻塞命令按周期反复执行（周期快照），留空=不重复（持续跟随，或执行完即"已抓完"） |
+| `interval` | 重复执行间隔，**单位秒**（JSON 数字，默认 `0`）；`0`=不重复（持续跟随，或执行完即"已抓完"）；`10`=每 10 秒重新执行一次（周期快照） |
 | `rotate_mb` | 该流单文件上限（MB）；`0`=继承全局 |
 | `max_files` | 该流保留文件数；`0`=继承全局 |
 
@@ -153,7 +153,7 @@ GOOS=darwin  GOARCH=arm64 go build -ldflags="-s -w" -o adblog-darwin-arm64 .
 
 ### Web 控制台
 
-默认 `http://127.0.0.1:8088`，每 3 秒刷新一次（只在数据变化时重绘表格，输入框不会被轮询重建）。
+默认 `http://127.0.0.1:8088`，页面文案全部中英双语，每 3 秒刷新一次（只在数据变化时重绘表格，输入框不会被轮询重建）。
 
 - **实时监控**：按流显示 `抓取中 / 重连中 / 已抓完`、实时速率（KB/s，2s 采样）、累计大小、重连次数、最后一次报错、当前文件完整路径。服务端不可达时顶部出现黄色断连提示条。
 - **运维操作**：`立即保存所有LOG`（对全部活跃流 Flush+fsync）、`恢复默认流`（重置为 6 条预设并保存生效）。
@@ -228,7 +228,7 @@ go test -race -count=1 ./...     # 含假 ADB server 的集成测试
 - **关闭窗口 vs Ctrl+C**：直接关控制台窗口 = 强制结束进程，内存缓冲里最多 `sync`（默认 20s）的数据会丢失，也没有 `shutdown` 记录。用 `Ctrl+C`（或发 `SIGTERM`）才会走 Flush+Sync+Close 的优雅退出。
 - **改了配置后旧流还在旧目录？** 改 `out_dir` 前缀会重启所有流；改其它项不会动目录。
 - **为什么 df/dmesg 只抓一次？** 它们是非阻塞命令，按语义只执行一次并标记"已抓完"。想重跑：再保存一次配置，或改一下该流的 `cmd`。
-- **想让 df/dmesg 定期抓怎么办？** 在流的 `interval` 里填 `10s`（或任意时长）即可：每 10 秒执行一次并追加到同一个日志文件，每轮输出前会有 `RUN` 标记；流保持"抓取中"。
+- **想让 df/dmesg 定期抓怎么办？** 在流的 `interval` 里填秒数（如 `10`）即可：每 10 秒执行一次并追加到同一个日志文件，每轮输出前会有 `RUN` 标记；流保持"抓取中"。
 - **设备没抓到 / 没有 online 事件？** 确认 adb server 地址、设备状态是 `device`（`offline/unauthorized` 不会拉起），以及 `watch` 是否开启 / `serials` 白名单是否包含该设备。
 - **Windows 上被占用无法覆盖 exe**：先退出正在运行的实例再替换。
 
@@ -248,7 +248,7 @@ go test -race -count=1 ./...     # 含假 ADB server 的集成测试
 - **Host timestamps (on by default)**: `[2026-12-29 11:09:25.492] ` is prepended at each line start using a `\n` state machine, so timestamps are never inserted in the middle of a line split across TCP chunks.
 - **Event markers (on by default)**: `===== [adblog] <time> CONNECTED / DISCONNECTED / RECONNECTED / NEW FILE / FINISHED =====` written into the log file (a `\n` is added first if the previous line was incomplete).
 - **One-shot commands run once**: non-blocking commands (`dmesg`, `df -Th && mount`, ...) finish and the stream is marked `done` instead of being executed again and again. Re-run happens only on config save or device replug.
-- **Periodic snapshot streams (`interval`)**: when a stream has `interval` set (e.g. `10s`), a non-blocking command is executed again every interval (each run is prefixed with a `===== [adblog] ... RUN (stream=..., cmd="...") =====` marker); the stream stays `up` and never becomes `done`. Empty `interval` keeps the original behaviour.
+- **Periodic snapshot streams (`interval`)**: `interval` is in **seconds** (a JSON number, default `0` = no repeat). With `10` a non-blocking command is executed again every 10s (each run is prefixed with a `===== [adblog] ... RUN (stream=..., cmd="...") =====` marker) and the stream stays `up`, never `done`. `0` keeps the original behaviour.
 - **Graceful shutdown**: `Ctrl+C` / `SIGTERM` cancels every stream, does a final Flush+Sync+Close and exits (bounded by `exit_timeout`, 20s default). Periodic Flush+fsync every `sync` (20s default).
 - **adb server self-healing**: optional `auto_restart` runs `adb start-server` once after `restart_threshold` consecutive failures, with a cooldown so concurrent streams cannot storm it.
 
@@ -341,12 +341,12 @@ See the Chinese section above for the full annotated table; the JSON keys and de
 Key points:
 
 - `out_dir` is a **prefix**; the real directory is `<prefix>_<local start timestamp>` and the timestamp is never stored in the config. Changing the prefix moves all streams to a new directory. Legacy values ending in `_YYYYMMDD_HHMMSS` are migrated back to the prefix automatically.
-- Per-stream fields: `name` (also the sub-directory, invalid characters replaced, duplicates get `_2`, `_3`), `cmd`, `timeout` (empty = inherit global, `0` = no idle timeout), `interval` (repeat a non-blocking command every N, e.g. `10s`; empty = no repeat), `rotate_mb` / `max_files` (`0` = inherit global).
+- Per-stream fields: `name` (also the sub-directory, invalid characters replaced, duplicates get `_2`, `_3`), `cmd`, `timeout` (empty = inherit global, `0` = no idle timeout), `interval` (repeat a non-blocking command every N **seconds**, a JSON number, default `0` = no repeat), `rotate_mb` / `max_files` (`0` = inherit global).
 - `serials` is a whitelist (empty = all online devices); `aliases` is display-only.
 
 ### Web console
 
-`http://127.0.0.1:8088`, refreshed every 3 seconds (the table is only re-rendered when data changed, inputs are never rebuilt by the poller).
+`http://127.0.0.1:8088`; every label and hint is bilingual (Chinese / English) and the page refreshes every 3 seconds (the table is only re-rendered when data changed, inputs are never rebuilt by the poller).
 
 - **Live monitor**: per stream `抓取中 (capturing) / 重连中 (reconnecting) / 已抓完 (done)`, rate (KB/s, 2s sample), total size, reconnect count, last error, full current file path. A yellow banner appears when the server becomes unreachable.
 - **Operations**: `立即保存所有LOG` (Flush+fsync all active streams), `恢复默认流` (reset to the 6 presets and apply).
@@ -397,6 +397,6 @@ Tests need no real hardware; they use an in-process fake ADB server (track-devic
 
 - **Closing the window vs Ctrl+C**: closing the console window kills the process abruptly; up to `sync` (20s) of buffered data is lost and there is no shutdown record. Use `Ctrl+C` / `SIGTERM` for the graceful Flush+Sync+Close path.
 - **Why do `df` / `dmesg` run only once?** They are non-blocking commands; the stream is marked `done` after exit. Save the config again (or edit the stream) to re-run.
-- **How to run `df` / `dmesg` periodically?** Set `interval` on the stream (e.g. `10s`): the command re-runs every interval, appending to the same log file with a `RUN` marker before each run while the stream stays `up`.
+- **How to run `df` / `dmesg` periodically?** Set `interval` on the stream to a number of seconds (e.g. `10`): the command re-runs every interval, appending to the same log file with a `RUN` marker before each run while the stream stays `up`.
 - **No device / no online event?** Check the adb server address, that the device state is `device` (`offline/unauthorized` are ignored), `watch` is enabled or the serial is in `serials`.
 - **Cannot overwrite `adblog.exe` on Windows**: stop the running instance first.

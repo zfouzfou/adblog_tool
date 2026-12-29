@@ -58,12 +58,66 @@ type StreamConfig struct {
 	Cmd     string `json:"cmd"`
 	Timeout string `json:"timeout"`
 	// Interval > 0 turns the stream into a periodic snapshot: the command is
-	// run again every interval even though it exits on its own. Empty/0 keeps
-	// the default behaviour (follow until disconnect, or run once if the
-	// command exits).
-	Interval string `json:"interval"`
-	RotateMB int    `json:"rotate_mb"`
-	MaxFiles int    `json:"max_files"`
+	// run again every interval (in seconds) even though it exits on its own.
+	// 0 keeps the default behaviour (follow until disconnect, or run once if
+	// the command exits).
+	Interval Interval `json:"interval"`
+	RotateMB int      `json:"rotate_mb"`
+	MaxFiles int      `json:"max_files"`
+}
+
+// Interval is a repeat interval persisted as seconds (0 = no repeat). The JSON
+// decoder tolerates null, a numeric string and Go duration strings ("10s") so
+// configs written by earlier versions keep loading.
+type Interval time.Duration
+
+func (iv *Interval) UnmarshalJSON(b []byte) error {
+	s := strings.TrimSpace(string(b))
+	if s == "null" || s == "" {
+		*iv = 0
+		return nil
+	}
+	if s[0] == '"' {
+		var str string
+		if err := json.Unmarshal(b, &str); err != nil {
+			return err
+		}
+		str = strings.TrimSpace(str)
+		if str == "" {
+			*iv = 0
+			return nil
+		}
+		if n, err := strconv.ParseFloat(str, 64); err == nil {
+			if n < 0 {
+				return fmt.Errorf("interval must not be negative")
+			}
+			*iv = Interval(time.Duration(n * float64(time.Second)))
+			return nil
+		}
+		d, err := time.ParseDuration(str)
+		if err != nil {
+			return fmt.Errorf("bad interval %q", str)
+		}
+		if d < 0 {
+			return fmt.Errorf("interval must not be negative")
+		}
+		*iv = Interval(d)
+		return nil
+	}
+	n, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return fmt.Errorf("bad interval %q", s)
+	}
+	if n < 0 {
+		return fmt.Errorf("interval must not be negative")
+	}
+	*iv = Interval(time.Duration(n * float64(time.Second)))
+	return nil
+}
+
+func (iv Interval) MarshalJSON() ([]byte, error) {
+	secs := float64(time.Duration(iv)) / float64(time.Second)
+	return strconv.AppendFloat(nil, secs, 'f', -1, 64), nil
 }
 
 // Config is the persisted JSON document.
@@ -455,16 +509,9 @@ func compileConfig(c *Config, stamp string) (*runtimeConfig, error) {
 			}
 			timeout = d
 		}
-		var interval time.Duration
-		if s := strings.TrimSpace(sc.Interval); s != "" {
-			d, err := time.ParseDuration(s)
-			if err != nil {
-				return nil, fmt.Errorf("stream %q interval: bad duration %q", name, s)
-			}
-			if d < 0 {
-				return nil, fmt.Errorf("stream %q interval: negative duration %q", name, s)
-			}
-			interval = d
+		interval := time.Duration(sc.Interval)
+		if interval < 0 {
+			return nil, fmt.Errorf("stream %q interval: must not be negative", name)
 		}
 		rs := &resolvedStream{
 			name: name, cmd: cmd, timeout: timeout, interval: interval,
@@ -1683,7 +1730,7 @@ type apiStream struct {
 	Name       string  `json:"name"`
 	Cmd        string  `json:"cmd"`
 	Timeout    string  `json:"timeout"`
-	Interval   string  `json:"interval"`
+	Interval   float64 `json:"interval"`
 	State      string  `json:"state"`
 	RateKBs    float64 `json:"rate_kbs"`
 	TotalBytes uint64  `json:"total_bytes"`
@@ -1769,7 +1816,7 @@ func (m *Manager) Status() statusResp {
 				if rs := rt.streamMap[name]; rs != nil {
 					as.Cmd = rs.cmd
 					if rs.interval > 0 {
-						as.Interval = rs.interval.String()
+						as.Interval = float64(rs.interval) / float64(time.Second)
 					}
 					if rs.timeout > 0 {
 						as.Timeout = rs.timeout.String()

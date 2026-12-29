@@ -568,13 +568,8 @@ func TestCompileValidation(t *testing.T) {
 		t.Fatalf("server without port accepted")
 	}
 	bad4 := defaultConfig()
-	bad4.Streams = []StreamConfig{{Name: "x", Cmd: "dmesg", Interval: "oops"}}
+	bad4.Streams = []StreamConfig{{Name: "x", Cmd: "dmesg", Interval: Interval(-time.Second)}}
 	if _, err := compileConfig(bad4, "s"); err == nil {
-		t.Fatalf("bad interval accepted")
-	}
-	bad5 := defaultConfig()
-	bad5.Streams = []StreamConfig{{Name: "x", Cmd: "dmesg", Interval: "-5s"}}
-	if _, err := compileConfig(bad5, "s"); err == nil {
 		t.Fatalf("negative interval accepted")
 	}
 }
@@ -1081,7 +1076,7 @@ func TestAPIConfigRoundTripAndHotApply(t *testing.T) {
 func TestIntervalStreamRepeats(t *testing.T) {
 	f := newFakeADB(t)
 	cfg := testConfig(f.addr, t.TempDir())
-	cfg.Streams = []StreamConfig{{Name: "poll", Cmd: "oneshot", Timeout: "2s", Interval: "150ms"}}
+	cfg.Streams = []StreamConfig{{Name: "poll", Cmd: "oneshot", Timeout: "2s", Interval: Interval(150 * time.Millisecond)}}
 	m, _, _ := startTestManager(t, cfg)
 	waitFor(t, "watcher", func() bool { return f.watchConnCount() >= 1 })
 	f.setDevice("DEV_I", "device")
@@ -1102,8 +1097,8 @@ func TestIntervalStreamRepeats(t *testing.T) {
 	if got == nil {
 		t.Fatalf("poll stream missing in status: %+v", st.Devices)
 	}
-	if got.State != "up" || got.Interval != "150ms" {
-		t.Fatalf("interval stream state=%q interval=%q, want up/150ms", got.State, got.Interval)
+	if got.State != "up" || got.Interval < 0.14 || got.Interval > 0.16 {
+		t.Fatalf("interval stream state=%q interval=%v, want up/0.15", got.State, got.Interval)
 	}
 	// rate must not explode: roughly one run per interval
 	time.Sleep(300 * time.Millisecond)
@@ -1116,7 +1111,7 @@ func TestIntervalStreamRepeats(t *testing.T) {
 
 	// clearing the interval turns it back into a one-shot stream
 	next := cloneConfig(cfg)
-	next.Streams[0].Interval = ""
+	next.Streams[0].Interval = 0
 	m.ApplyConfig(applyCfg(t, m, next))
 	waitFor(t, "poll becomes done", func() bool {
 		s := m.Status()
@@ -1129,6 +1124,66 @@ func TestIntervalStreamRepeats(t *testing.T) {
 		}
 		return false
 	})
+}
+
+// interval is persisted as seconds with 0 = no repeat; the decoder also accepts
+// legacy string forms ("" / "10s" / "10").
+func TestIntervalJSON(t *testing.T) {
+	cases := []struct {
+		in   string
+		want time.Duration
+		ok   bool
+	}{
+		{`0`, 0, true},
+		{`10`, 10 * time.Second, true},
+		{`1.5`, 1500 * time.Millisecond, true},
+		{`""`, 0, true},
+		{`"10"`, 10 * time.Second, true},
+		{`"150ms"`, 150 * time.Millisecond, true},
+		{`null`, 0, true},
+		{`-1`, 0, false},
+		{`"oops"`, 0, false},
+	}
+	for _, c := range cases {
+		var sc StreamConfig
+		src := `{"name":"x","cmd":"dmesg","interval":` + c.in + `}`
+		err := json.Unmarshal([]byte(src), &sc)
+		if c.ok && err != nil {
+			t.Fatalf("%s: unexpected error %v", c.in, err)
+		}
+		if !c.ok {
+			if err == nil {
+				t.Fatalf("%s: expected an error", c.in)
+			}
+			continue
+		}
+		if got := time.Duration(sc.Interval); got != c.want {
+			t.Fatalf("%s: got %v want %v", c.in, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		d    time.Duration
+		want string
+	}{{0, "0"}, {10 * time.Second, "10"}, {1500 * time.Millisecond, "1.5"}} {
+		b, err := json.Marshal(StreamConfig{Name: "x", Cmd: "c", Interval: Interval(c.d)})
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		if !bytes.Contains(b, []byte(`"interval":`+c.want+`,`)) {
+			t.Fatalf("marshal %v -> %s, want interval:%s (number)", c.d, b, c.want)
+		}
+	}
+	// default config must carry interval 0 for every stream
+	b, _ := json.Marshal(defaultConfig())
+	var back Config
+	if err := json.Unmarshal(b, &back); err != nil {
+		t.Fatalf("round trip: %v", err)
+	}
+	for _, s := range back.Streams {
+		if s.Interval != 0 {
+			t.Fatalf("stream %s default interval = %v", s.Name, s.Interval)
+		}
+	}
 }
 
 // Turning auto_restart on from the web console must work without restarting
