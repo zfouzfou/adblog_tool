@@ -1,0 +1,622 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>adblog 控制台</title>
+<style>
+  :root {
+    --bg: #14181f; --panel: #1c222c; --line: #2c3644; --fg: #dde4ee;
+    --muted: #8b97a8; --accent: #4da3ff; --ok: #3ecf8e; --bad: #ff6b6b; --warn: #f5c451;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font: 14px/1.5 -apple-system, "Segoe UI", Roboto, "Noto Sans SC", "Microsoft YaHei", sans-serif; }
+  header { padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--panel);
+           display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+  header h1 { font-size: 17px; margin: 0 10px 0 0; font-weight: 600; }
+  .meta { color: var(--muted); font-size: 12px; }
+  .meta b { color: var(--fg); font-weight: 600; }
+  main { padding: 18px 20px 60px; max-width: 1280px; margin: 0 auto; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+            padding: 16px; margin-bottom: 18px; }
+  h2 { font-size: 15px; margin: 0 0 12px; font-weight: 600; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  h2 .sub { color: var(--muted); font-weight: 400; font-size: 12px; }
+  h3 { font-size: 13px; margin: 18px 0 10px; color: var(--accent); font-weight: 600;
+       border-left: 3px solid var(--accent); padding-left: 8px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--line);
+           vertical-align: middle; font-size: 13px; }
+  th { color: var(--muted); font-weight: 500; white-space: nowrap; }
+  tr:last-child td { border-bottom: none; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+  .up { color: var(--ok); }
+  .down { color: var(--bad); }
+  .err { color: var(--warn); font-size: 12px; max-width: 320px; word-break: break-all; }
+  button { background: #263141; color: var(--fg); border: 1px solid var(--line); border-radius: 6px;
+           padding: 6px 12px; cursor: pointer; font-size: 13px; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: #1c4b7a; border-color: #2b6da8; }
+  button.danger { background: #4a2222; border-color: #6d2f2f; }
+  input, select { background: #12171e; color: var(--fg); border: 1px solid var(--line);
+                  border-radius: 5px; padding: 5px 8px; font-size: 13px; }
+  input:focus, select:focus { outline: none; border-color: var(--accent); }
+  input[type=checkbox] { width: 15px; height: 15px; vertical-align: middle; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px 22px; }
+  .field { display: flex; flex-direction: column; gap: 3px; }
+  .field label { color: var(--fg); font-size: 12.5px; }
+  .field .tip { color: var(--muted); font-size: 11.5px; line-height: 1.45; }
+  .field input, .field select { width: 100%; }
+  .checks { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+  .checks label { display: flex; align-items: baseline; gap: 8px; color: var(--fg); font-size: 13px; }
+  .checks label .tip { color: var(--muted); font-size: 11.5px; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 10px; }
+  .msg { margin-top: 10px; font-size: 13px; min-height: 18px; }
+  .msg.ok { color: var(--ok); }
+  .msg.bad { color: var(--bad); }
+  .hint { color: var(--muted); font-size: 12px; margin: 6px 0 0; line-height: 1.6; }
+  .hint b { color: var(--fg); font-weight: 600; }
+  .op { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; margin-bottom: 10px;
+        background: #171d26; }
+  .op .line { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .op .what { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  .stream-row input { width: 100%; }
+  .pulse { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+  .pulse.up { background: var(--ok); }
+  .pulse.down { background: var(--bad); }
+  .pulse.done { background: var(--muted); }
+  .done { color: var(--muted); }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; margin-bottom: 10px; color: var(--muted); font-size: 12px; }
+  .banner { background: #4a2a12; border: 1px solid #8a5a1a; color: #ffd28a; padding: 10px 14px;
+            border-radius: 8px; margin-bottom: 16px; font-size: 13px; line-height: 1.6; }
+</style>
+</head>
+<body>
+<header>
+  <h1>adblog 控制台</h1>
+  <div class="meta">ADB Server <b id="h_server">-</b></div>
+  <div class="meta">输出目录 <b id="h_out">-</b></div>
+  <div class="meta">运行 <b id="h_uptime">-</b></div>
+  <div class="meta">Goroutine <b id="h_goroutines">-</b></div>
+  <div class="meta">宿主机时间戳 <b id="h_hostts">-</b></div>
+  <div class="meta">连接标记 <b id="h_markers">-</b></div>
+  <div class="row" style="margin-left:auto">
+    <button id="btn_refresh">刷新</button>
+  </div>
+</header>
+
+<main>
+  <div id="conn_warn" class="banner" style="display:none">
+    ⚠ 无法连接到 adblog 服务（窗口被关闭或进程已退出）。下面显示的是最后一次成功读取的数据（<span id="conn_time">-</span>），
+    数据已不再更新；重新启动 adblog 后本页面会自动恢复刷新。
+  </div>
+
+  <!-- ================= 实时监控 ================= -->
+  <section>
+    <h2>实时监控 <span class="sub">每 3 秒自动刷新</span></h2>
+    <div class="legend">
+      <span><span class="pulse up"></span><b>抓取中</b> = 已连上设备、正在写入日志</span>
+      <span><span class="pulse down"></span><b>重连中</b> = 连接断开，正在自动重连（看“最近错误”列）</span>
+      <span><span class="pulse done"></span><b>已抓完</b> = 一次性命令已跑完（如 df/dmesg），不会重复执行</span>
+      <span>速率 = 最近 2 秒平均写入速度</span>
+    </div>
+
+    <div class="op">
+      <div class="line">
+        <button id="btn_sync" class="primary">立即保存所有LOG</button>
+        <span class="meta">/api/sync</span>
+      </div>
+      <div class="what">平时的日志会先放在内存缓冲里，每 20 秒自动写盘一次。点这个按钮会立刻把当前所有流的日志写入磁盘并落盘（fsync），断电或抓现场前点一下，确保最后一小段日志不丢。</div>
+    </div>
+
+    <div class="op">
+      <div class="line">
+        <button id="btn_preset_now">恢复默认流</button>
+        <span class="meta">/api/preset</span>
+      </div>
+      <div class="what">把日志流重置为默认的 6 条并立即保存生效：<span class="mono">logread -f</span>（空闲 60s 判定掉线）、<span class="mono">cat /proc/kmsg</span>（内核日志，不做空闲判定）持续跟；<span class="mono">dmesg</span>、<span class="mono">cat /proc/meminfo</span>、<span class="mono">df -Th &amp;&amp; mount</span>、<span class="mono">cat /etc/vendor_info</span> 是一次性快照（跑完标 done，不会重复执行）。</div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>设备</th><th>流</th><th>状态</th>
+          <th>速率</th><th>累计</th><th>重连次数</th><th>最近错误</th><th>当前文件路径</th>
+        </tr>
+      </thead>
+      <tbody id="status_body">
+        <tr><td colspan="8" class="meta">加载中…</td></tr>
+      </tbody>
+    </table>
+    <div class="msg" id="ops_msg"></div>
+  </section>
+
+  <!-- ================= 配置 ================= -->
+  <section>
+    <h2>配置 <span class="sub">点“保存并热更新”后：先原子写入 adblog.json，再在不重启进程的前提下应用</span></h2>
+    <p class="hint">修改只影响受影响的流：<b>改流名 / 命令 / 空闲超时</b> 只会重连那一条流；<b>改轮转大小、保留文件数、标记、宿主机时间戳</b> 等设置立即生效，所有流都不会断。</p>
+    <p class="hint"><b>输入框里显示的就是 adblog.json 里当前生效的实际值；各字段说明中写的“内置默认”指新建配置时的默认值。</b>如果配置文件是旧版本生成的，字段会保留旧值（例如旧的 5s）。点一次“填入内置默认值”即可把全局项和日志流换成当前版本的默认，再点“保存并热更新”生效（别名和白名单会保留）。</p>
+
+    <h3>基础设置</h3>
+    <div class="grid">
+      <div class="field">
+        <label>ADB Server 地址</label>
+        <input id="c_server" placeholder="127.0.0.1:5037">
+        <span class="tip">本机 adb server 的监听地址，默认 127.0.0.1:5037</span>
+      </div>
+      <div class="field">
+        <label>日志输出目录前缀</label>
+        <input id="c_out_dir" placeholder="log">
+        <span class="tip">只填前缀（默认 log）。实际目录是 &lt;前缀&gt;_年日月_时分秒，时间戳由程序在启动时自动补、不写进配置。改前缀会让所有流切到新目录（自动重启一次）</span>
+      </div>
+      <div class="field">
+        <label>Web 监听地址</label>
+        <input id="c_http" placeholder="127.0.0.1:8088">
+        <span class="tip">当前控制台的监听地址；填 "" 表示关闭 Web。修改后需要手动重启程序才生效</span>
+      </div>
+      <div class="field">
+        <label>每条流的读取缓冲区（字节）</label>
+        <input id="c_buf_size" type="number">
+        <span class="tip">每条流独立的固定缓冲区大小，内置默认 65536；一般不需要改</span>
+      </div>
+    </div>
+    <div class="checks" style="margin-top:12px">
+      <label><input type="checkbox" id="c_use_exec"> <span>用 exec: 协议抓日志（推荐打开）<br><span class="tip">关闭则改用旧设备的 shell:（经过 PTY，会多出 \r\n 且开销更大）</span></span></label>
+      <label><input type="checkbox" id="c_host_ts"> <span>每行日志前加宿主机时间戳<br><span class="tip">形如 [2026-12-28 18:35:01.123]，默认开启；关掉可省一点 CPU（设备自身时间可靠时可关）</span></span></label>
+      <label><input type="checkbox" id="c_event_markers"> <span>在日志里写连接/掉线/换文件标记<br><span class="tip">例如 ===== [adblog] 时间 CONNECTED / DISCONNECTED / RECONNECTED / NEW FILE =====，方便看日志断档原因</span></span></label>
+      <label><input type="checkbox" id="c_watch"> <span>自动发现设备（USB 热插拔）<br><span class="tip">通过 host:track-devices 实时感知设备上/下线；关闭后只抓白名单里写死的 serial</span></span></label>
+    </div>
+
+    <h3>写盘与轮转</h3>
+    <div class="grid">
+      <div class="field">
+        <label>单个日志文件多大就切新文件（MB）</label>
+        <input id="c_rotate_mb" type="number">
+        <span class="tip">内置默认 20 MB；满了就换新文件，旧文件保留</span>
+      </div>
+      <div class="field">
+        <label>每条流最多保留几个文件</label>
+        <input id="c_max_files" type="number" placeholder="0 = 不限制">
+        <span class="tip">内置默认 0 = 不限制（不删旧文件）。填正数则超出后自动删除最老的，防止撑爆磁盘</span>
+      </div>
+      <div class="field">
+        <label>定时写盘间隔</label>
+        <input id="c_sync">
+        <span class="tip">每隔多久把内存缓冲刷进磁盘并 fsync（内置默认 20s；掉电最多丢这段时间的日志）</span>
+      </div>
+      <div class="field">
+        <label>终端状态汇总打印间隔</label>
+        <input id="c_stats">
+        <span class="tip">程序窗口每隔多久打印一次各流 1 分钟/累计/重连统计（内置默认 60s，不影响 Web 页面）</span>
+      </div>
+      <div class="field">
+        <label>终端进度打印间隔</label>
+        <input id="c_progress">
+        <span class="tip">程序窗口每隔多久打印每条流一行“累计大小 + 速率”（内置默认 10s；0=关闭）</span>
+      </div>
+    </div>
+
+    <h3>断线重连与自愈</h3>
+    <div class="grid">
+      <div class="field">
+        <label>空闲超时（多久没数据判定假死）</label>
+        <input id="c_timeout" placeholder="60s">
+        <span class="tip">某条流超过这个时间没有新日志就断开重连（内置默认 60s；填 0 = 不判断）。单条流可单独覆盖</span>
+      </div>
+      <div class="field">
+        <label>连接 ADB 超时</label>
+        <input id="c_dial_timeout">
+        <span class="tip">TCP 连接 adb server 的超时时间，内置默认 5s</span>
+      </div>
+      <div class="field">
+        <label>断线后首次重连等待</label>
+        <input id="c_backoff_min">
+        <span class="tip">第一次重试前等多久，之后每次翻倍（内置默认 1s）</span>
+      </div>
+      <div class="field">
+        <label>重连等待最大值</label>
+        <input id="c_backoff_max">
+        <span class="tip">退避等待的上限，内置默认 10s</span>
+      </div>
+      <div class="field">
+        <label>连续失败多少次后重启 adb</label>
+        <input id="c_restart_threshold" type="number">
+        <span class="tip">连不上 adb server 达到这个次数就尝试自动重启它（内置默认 3；仅下方开关打开时有效）</span>
+      </div>
+      <div class="field">
+        <label>两次自动重启 adb 的最小间隔</label>
+        <input id="c_restart_cooldown">
+        <span class="tip">防抖用：冷却期内不会重复执行 adb start-server（内置默认 30s）</span>
+      </div>
+      <div class="field">
+        <label>adb 可执行文件路径</label>
+        <input id="c_adb_path" placeholder="adb">
+        <span class="tip">只在自动重启 adb server 时用到</span>
+      </div>
+      <div class="field">
+        <label>收到退出信号后最多等多久收尾</label>
+        <input id="c_exit_timeout">
+        <span class="tip">Ctrl+C / 关窗口时等待各流把缓冲区写盘并关闭文件的上限，内置默认 20s</span>
+      </div>
+    </div>
+    <div class="checks" style="margin-top:12px">
+      <label><input type="checkbox" id="c_auto_restart"> <span>adb server 连不上时自动尝试拉起<br><span class="tip">连续失败达到上面的次数后执行一次 “adb start-server”，并受冷却时间限制</span></span></label>
+    </div>
+
+    <h3>设备管理</h3>
+    <p class="hint">这里列出当前发现的所有设备。<b>别名</b>只用于本页面显示，方便一眼认出是哪台板子；勾选 <b>仅抓取白名单设备</b> 后，只有打了勾的设备才会被抓取，不勾选则抓取所有在线设备。</p>
+    <div class="checks">
+      <label><input type="checkbox" id="c_whitelist_on"> <span>仅抓取白名单设备（不勾选 = 所有在线设备都抓）</span></label>
+    </div>
+    <table style="margin-top:10px">
+      <thead><tr><th style="width:70px">白名单</th><th>序列号 (serial)</th><th style="width:80px">当前状态</th><th>别名（仅显示用）</th></tr></thead>
+      <tbody id="dev_body">
+        <tr><td colspan="4" class="meta">尚无发现的设备（等待 host:track-devices 推送）</td></tr>
+      </tbody>
+    </table>
+
+    <h3>日志流</h3>
+    <p class="hint">每条流是“在设备上跑一条命令，把输出写到 &lt;输出目录&gt;/&lt;设备&gt;/&lt;流名&gt;/ 下”。
+      <b>cmd</b> 写设备上要执行的命令（如 logread -f、cat /proc/kmsg）；命令若自己执行完退出（如不带 -f 的 logread）该流会标记 done 且不会重复执行；
+      <b>timeout</b> 留空=继承全局，填 0=这条流永不因空闲被判定掉线（内核日志用 0）；
+      <b>rotate_mb / max_files</b> 填 0=继承全局。</p>
+    <div class="toolbar">
+      <button id="btn_add_stream">+ 添加一条流</button>
+      <button id="btn_fill_preset">填入默认流（6 条）</button>
+    </div>
+    <table>
+      <thead>
+        <tr><th style="width:16%">name 流名</th><th>cmd 设备上执行的命令</th><th style="width:12%">timeout 空闲超时</th>
+            <th style="width:12%">rotate_mb 单文件MB</th><th style="width:12%">max_files 保留个数</th><th style="width:60px"></th></tr>
+      </thead>
+      <tbody id="stream_body"></tbody>
+    </table>
+
+    <div class="toolbar" style="margin-top:16px">
+      <button id="btn_save" class="primary">保存并热更新</button>
+      <button id="btn_reload_cfg">撤销未保存的修改</button>
+      <button id="btn_fill_defaults">填入内置默认值</button>
+      <span class="meta">保存后无需重启：不相关的流不会被断开</span>
+    </div>
+    <div class="msg" id="cfg_msg"></div>
+  </section>
+</main>
+
+<script>
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+const GLOBALS = [
+  'server', 'out_dir', 'buf_size', 'rotate_mb', 'max_files', 'timeout', 'sync', 'stats',
+  'progress', 'adb_path', 'restart_threshold', 'restart_cooldown', 'backoff_min',
+  'backoff_max', 'dial_timeout', 'exit_timeout', 'http'
+];
+const BOOLS = ['use_exec', 'auto_restart', 'watch', 'host_ts', 'event_markers'];
+
+let cfg = null;       // current config loaded from /api/config
+let statusData = null;
+const PRESET = [
+  { name: 'logread', cmd: 'logread -f', timeout: '60s', rotate_mb: 0, max_files: 0 },
+  { name: 'kmsg', cmd: 'cat /proc/kmsg', timeout: '0', rotate_mb: 0, max_files: 0 },
+  { name: 'dmesg', cmd: 'dmesg', timeout: '0', rotate_mb: 0, max_files: 0 },
+  { name: 'meminfo', cmd: 'cat /proc/meminfo', timeout: '0', rotate_mb: 0, max_files: 0 },
+  { name: 'df', cmd: 'df -Th && mount', timeout: '0', rotate_mb: 0, max_files: 0 },
+  { name: 'vendor_info', cmd: 'cat /etc/vendor_info', timeout: '0', rotate_mb: 0, max_files: 0 }
+];
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+function fmtBytes(n) {
+  n = Number(n) || 0;
+  if (n >= 1048576) return (n / 1048576).toFixed(2) + ' MB';
+  if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+  return n + ' B';
+}
+function fmtUptime(sec) {
+  sec = Number(sec) || 0;
+  const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600),
+        m = Math.floor(sec % 3600 / 60), s = sec % 60;
+  if (d) return `${d}d ${h}h ${m}m`;
+  if (h) return `${h}h ${m}m ${s}s`;
+  if (m) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+function setMsg(id, text, ok) {
+  const el = $(id);
+  el.textContent = text;
+  el.className = 'msg ' + (ok ? 'ok' : 'bad');
+}
+
+/* ---------------- status ---------------- */
+function renderStatus() {
+  const s = statusData;
+  if (!s) return;
+  $('h_server').textContent = s.server;
+  $('h_out').textContent = s.out_dir;
+  $('h_uptime').textContent = fmtUptime(s.uptime_sec);
+  $('h_goroutines').textContent = s.goroutines;
+  $('h_hostts').textContent = s.host_ts ? '开' : '关';
+  $('h_markers').textContent = s.event_markers ? '开' : '关';
+
+  const body = $('status_body');
+  let rows = '';
+  (s.devices || []).forEach(d => {
+    const devLabel = d.alias
+      ? `${esc(d.alias)} <span class="meta">(${esc(d.serial)})</span>`
+      : `<span class="mono">${esc(d.serial)}</span>`;
+    if (!d.streams || d.streams.length === 0) {
+      rows += `<tr><td>${devLabel}</td>
+        <td class="meta">—</td><td class="meta">—</td><td>—</td><td>—</td><td>—</td>
+        <td class="meta">${d.managed ? '' : '不在白名单或尚未就绪'}</td><td>—</td></tr>`;
+      return;
+    }
+    d.streams.forEach(st => {
+      const cls = st.state === 'up' ? 'up' : (st.state === 'done' ? 'done' : 'down');
+      rows += `<tr>
+        <td>${devLabel}</td>
+        <td><b>${esc(st.name)}</b><div class="meta mono">${esc(st.cmd)}</div></td>
+        <td><span class="pulse ${cls}"></span><span class="${cls}">${esc(STATE_CN[st.state] || st.state)}</span></td>
+        <td>${(Number(st.rate_kbs) || 0).toFixed(1)} KB/s</td>
+        <td>${fmtBytes(st.total_bytes)}</td>
+        <td>${st.reconnects}</td>
+        <td class="err">${esc(st.last_error || '')}</td>
+        <td class="mono">${esc(st.path || st.file || '')}</td>
+      </tr>`;
+    });
+  });
+  body.innerHTML = rows || '<tr><td colspan="8" class="meta">当前没有在线设备（等待设备插入，或检查 ADB Server 地址）</td></tr>';
+}
+
+let failCount = 0;
+let lastOkTime = '';
+let lastStatusJson = '';
+
+async function refreshStatus() {
+  try {
+    const r = await fetch('/api/status', { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const next = await r.json();
+    lastOkTime = next.time || new Date().toLocaleString();
+    failCount = 0;
+    $('conn_warn').style.display = 'none';
+    // the JSON contains "time", so compare everything except that stamp
+    const sig = JSON.stringify({ ...next, time: '' });
+    if (sig !== lastStatusJson) {
+      lastStatusJson = sig;
+      statusData = next;
+      renderStatus();
+    } else {
+      statusData = next;
+    }
+    if (cfg) renderDeviceRows(false); // cheap: only the state cell, never the inputs
+  } catch (e) {
+    failCount++;
+    $('conn_time').textContent = lastOkTime || '未知';
+    $('conn_warn').style.display = 'block';
+  }
+}
+
+/* ---------------- config ---------------- */
+function fillGlobals(c) {
+  GLOBALS.forEach(k => { $(`c_${k}`).value = c[k] == null ? '' : c[k]; });
+  BOOLS.forEach(k => { $(`c_${k}`).checked = !!c[k]; });
+}
+
+// devListRendered remembers which serials the device table currently shows so
+// the 2s status refresh never rebuilds the inputs while the user is typing.
+let devListRendered = null;
+
+const STATE_CN = { up: '抓取中', down: '重连中', done: '已抓完' };
+
+function devStateLabel(serial) {
+  const s = statusData || { devices: [] };
+  const dev = (s.devices || []).find(d => d.serial === serial);
+  if (!dev || dev.state === 'absent') return '未在线';
+  return dev.state;
+}
+
+// renderDeviceRows(true) rebuilds the table from cfg, preserving whatever the
+// user already typed/checked. renderDeviceRows(false) is the cheap refresh used
+// by the status poller: it only updates the read-only state cell.
+function renderDeviceRows(force) {
+  const body = $('dev_body');
+  const s = statusData || { devices: [] };
+  const serials = new Set();
+  (s.devices || []).forEach(d => serials.add(d.serial));
+  (cfg.serials || []).forEach(x => serials.add(x));
+  const list = [...serials].sort();
+  const key = list.join('\u0000');
+  if (!force && devListRendered === key) {
+    list.forEach(serial => {
+      const tr = body.querySelector(`tr[data-serial="${CSS.escape(serial)}"]`);
+      if (!tr) return;
+      const cell = tr.querySelector('.dev-state');
+      if (cell) cell.textContent = devStateLabel(serial);
+    });
+    return;
+  }
+  const draft = {};
+  body.querySelectorAll('tr[data-serial]').forEach(tr => {
+    draft[tr.dataset.serial] = {
+      alias: tr.querySelector('.dev-alias').value,
+      wl: tr.querySelector('.dev-wl').checked
+    };
+  });
+  devListRendered = key;
+  $('c_whitelist_on').checked = (cfg.serials || []).length > 0;
+  if (list.length === 0) {
+    body.innerHTML = '<tr><td colspan="4" class="meta">尚无发现的设备（等待 host:track-devices 推送）</td></tr>';
+    return;
+  }
+  body.innerHTML = list.map(serial => {
+    const d1 = draft[serial];
+    const checked = d1 ? d1.wl : (cfg.serials || []).includes(serial);
+    const alias = d1 ? d1.alias : ((cfg.aliases || {})[serial] || '');
+    return `<tr data-serial="${esc(serial)}">
+      <td><input type="checkbox" class="dev-wl" ${checked ? 'checked' : ''}></td>
+      <td class="mono">${esc(serial)}</td>
+      <td class="meta dev-state">${esc(devStateLabel(serial))}</td>
+      <td><input class="dev-alias" value="${esc(alias)}" placeholder="例如 cpe-01"></td>
+    </tr>`;
+  }).join('');
+}
+
+function streamRowHtml(st) {
+  const t = st.timeout == null ? '' : st.timeout;
+  return `<tr class="stream-row">
+    <td><input class="st-name" value="${esc(st.name || '')}" placeholder="logread"></td>
+    <td><input class="st-cmd" value="${esc(st.cmd || '')}" placeholder="logread -f"></td>
+    <td><input class="st-timeout" value="${esc(t)}" placeholder="继承全局"></td>
+    <td><input class="st-rotate" type="number" value="${Number(st.rotate_mb) || 0}"></td>
+    <td><input class="st-max" type="number" value="${Number(st.max_files) || 0}"></td>
+    <td><button class="danger btn-del">删</button></td>
+  </tr>`;
+}
+
+function renderStreamRows(streams) {
+  const body = $('stream_body');
+  body.innerHTML = streams.map(streamRowHtml).join('');
+  body.querySelectorAll('.btn-del').forEach(b => {
+    b.onclick = () => b.closest('tr').remove();
+  });
+}
+
+function renderConfigForm() {
+  fillGlobals(cfg);
+  renderDeviceRows(true);
+  renderStreamRows(cfg.streams || []);
+}
+
+function collectConfig() {
+  const out = {};
+  GLOBALS.forEach(k => {
+    const el = $(`c_${k}`);
+    if (el.type === 'number') out[k] = Number(el.value) || 0;
+    else out[k] = el.value.trim();
+  });
+  BOOLS.forEach(k => { out[k] = $(`c_${k}`).checked; });
+
+  const aliases = {};
+  const wl = [];
+  document.querySelectorAll('#dev_body tr[data-serial]').forEach(tr => {
+    const serial = tr.dataset.serial;
+    const alias = tr.querySelector('.dev-alias').value.trim();
+    if (alias) aliases[serial] = alias;
+    if ($('c_whitelist_on').checked && tr.querySelector('.dev-wl').checked) wl.push(serial);
+  });
+  if ($('c_whitelist_on').checked) {
+    (cfg.serials || []).forEach(s => {
+      if (!document.querySelector(`#dev_body tr[data-serial="${CSS.escape(s)}"]`) && !wl.includes(s)) wl.push(s);
+    });
+  }
+  out.aliases = aliases;
+  out.serials = wl;
+
+  const streams = [];
+  document.querySelectorAll('#stream_body tr.stream-row').forEach(tr => {
+    const name = tr.querySelector('.st-name').value.trim();
+    const cmd = tr.querySelector('.st-cmd').value.trim();
+    if (!name && !cmd) return;
+    streams.push({
+      name: name,
+      cmd: cmd,
+      timeout: tr.querySelector('.st-timeout').value.trim(),
+      rotate_mb: Number(tr.querySelector('.st-rotate').value) || 0,
+      max_files: Number(tr.querySelector('.st-max').value) || 0
+    });
+  });
+  out.streams = streams;
+  return out;
+}
+
+async function loadConfig() {
+  const r = await fetch('/api/config', { cache: 'no-store' });
+  cfg = await r.json();
+  renderConfigForm();
+}
+
+async function saveConfig() {
+  const body = collectConfig();
+  if (body.streams.some(s => !s.cmd)) {
+    setMsg('cfg_msg', '有流的命令（cmd）为空，请填写命令或删掉该行', false);
+    return;
+  }
+  setMsg('cfg_msg', '保存中…', true);
+  const r = await fetch('/api/config', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  const j = await r.json().catch(() => ({ ok: false, error: 'non-json response' }));
+  if (!r.ok || !j.ok) {
+    setMsg('cfg_msg', '保存失败：' + (j.error || r.status), false);
+    return;
+  }
+  cfg = j.config;
+  renderConfigForm();
+  setMsg('cfg_msg', '已保存并生效：改动涉及的流已重启，其余流保持连接不断', true);
+  refreshStatus();
+}
+
+/* ---------------- operations ---------------- */
+async function opSync() {
+  const r = await fetch('/api/sync', { method: 'POST' });
+  const j = await r.json();
+  setMsg('ops_msg', j.ok
+    ? `已把 ${j.synced} 条流的日志写入磁盘并落盘（fsync）`
+    : ('失败：' + j.error), j.ok);
+}
+
+async function opPresetNow() {
+  if (!confirm('把日志流恢复为默认的 6 条（logread -f / cat /proc/kmsg / dmesg / cat /proc/meminfo / df -Th && mount / cat /etc/vendor_info）并立即生效？')) return;
+  const r = await fetch('/api/preset', { method: 'POST' });
+  const j = await r.json();
+  if (j.ok) {
+    cfg = j.config;
+    renderConfigForm();
+    setMsg('cfg_msg', '已恢复默认流并生效', true);
+  } else {
+    setMsg('cfg_msg', '恢复预设失败：' + j.error, false);
+  }
+  refreshStatus();
+}
+
+/* ---------------- wiring ---------------- */
+$('btn_refresh').onclick = () => refreshStatus();
+$('btn_sync').onclick = opSync;
+$('btn_preset_now').onclick = opPresetNow;
+$('btn_save').onclick = saveConfig;
+$('btn_reload_cfg').onclick = () => loadConfig().then(() => setMsg('cfg_msg', '已丢弃未保存的修改，并重新读取当前生效的配置', true));
+$('btn_fill_defaults').onclick = async () => {
+  const r = await fetch('/api/defaults', { cache: 'no-store' });
+  const d = await r.json();
+  // keep per-device data (aliases / whitelist), replace global settings and streams
+  const keepAliases = cfg.aliases || {};
+  const keepSerials = cfg.serials || [];
+  cfg = Object.assign({}, d, { aliases: keepAliases, serials: keepSerials });
+  renderConfigForm();
+  setMsg('cfg_msg', '已填入内置默认值（别名与白名单保留），点“保存并热更新”生效', true);
+};
+$('btn_add_stream').onclick = () => {
+  const body = $('stream_body');
+  body.insertAdjacentHTML('beforeend', streamRowHtml({ name: '', cmd: '', timeout: '', rotate_mb: 0, max_files: 0 }));
+  body.querySelectorAll('.btn-del').forEach(b => { b.onclick = () => b.closest('tr').remove(); });
+};
+$('btn_fill_preset').onclick = () => {
+  cfg.streams = JSON.parse(JSON.stringify(PRESET));
+  renderStreamRows(cfg.streams);
+  setMsg('cfg_msg', '已填入默认的 6 条流，点“保存并热更新”生效', true);
+};
+
+(async () => {
+  await refreshStatus();
+  await loadConfig();
+  setInterval(refreshStatus, 3000);
+})();
+</script>
+</body>
+</html>

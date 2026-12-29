@@ -1,0 +1,14 @@
+# build output
+adblog
+adblog.exe
+adblog-*
+*.exe
+
+# runtime artifacts
+adblog.json
+log_*/
+logs/
+*.log
+
+# local tooling
+.hermes/
