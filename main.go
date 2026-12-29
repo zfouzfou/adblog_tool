@@ -2425,7 +2425,7 @@ func startHTTPServer(addr string, mgr *Manager, store *configStore, cfgPath stri
 
 func usage() {
 	out := flag.CommandLine.Output()
-	fmt.Fprint(out, "adblog - OpenWrt ADB log collector with a built-in web console\n\n")
+	fmt.Fprintf(out, "adblog %s - OpenWrt ADB log collector with a built-in web console\n\n", version)
 	fmt.Fprint(out, "Zero arguments is the normal way to run it: the config file is loaded (or\n")
 	fmt.Fprint(out, "created with OpenWrt defaults) and the web console is started.\n\n")
 	fmt.Fprint(out, "Options:\n")
@@ -2458,6 +2458,9 @@ Capture layout:
   added automatically on start (and again only when the prefix changes)
 `)
 }
+
+// version is stamped at build time with -ldflags "-X main.version=v1.0".
+var version = "dev"
 
 func main() {
 	cfgPath := flag.String("config", "./adblog.json", "path of the JSON config file (created with OpenWrt defaults if missing)")
@@ -2514,8 +2517,8 @@ func main() {
 	for _, rs := range rt.streams {
 		desc = append(desc, fmt.Sprintf("%s(%q,timeout=%s)", rs.name, rs.cmd, rs.timeout))
 	}
-	logf("adblog start: server=%s out=%s buf=%d rotate=%dMB max-files=%d sync=%s host_ts=%v markers=%v exec=%v watch=%v streams=[%s]",
-		rt.server, rt.outDir, rt.bufSize, rt.rotateBytes>>20, rt.maxFiles, rt.syncInterval,
+	logf("adblog %s start: server=%s out=%s buf=%d rotate=%dMB max-files=%d sync=%s host_ts=%v markers=%v exec=%v watch=%v streams=[%s]",
+		version, rt.server, rt.outDir, rt.bufSize, rt.rotateBytes>>20, rt.maxFiles, rt.syncInterval,
 		rt.hostTS, rt.markers, rt.useExec, rt.watch, strings.Join(desc, "; "))
 
 	<-ctx.Done()

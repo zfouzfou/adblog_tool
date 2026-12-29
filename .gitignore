@@ -1,4 +1,5 @@
 # build output
+dist/
 adblog
 adblog.exe
 adblog-*

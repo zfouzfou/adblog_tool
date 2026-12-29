@@ -27,7 +27,20 @@ An always-on ADB log collector for OpenWrt devices: zero third-party dependencie
 - **设备侧不留孤儿进程**：每条流在设备上以 `echo $$ >/tmp/adblog_<流名>.pid 2>/dev/null; exec sh -c '<cmd>'` 启动（`$$` 经 `exec` 后就是真正跑命令的进程 PID），断开/超时重连/删除流/优雅退出时都会发一条 `kill $(cat pid)` 的清理命令；被强杀（任务管理器结束任务、断电）后，下一次该流启动时也会先按 pid 文件清掉上一轮残留。
 - **adb server 自愈**：可选 `auto_restart`：连续 `restart_threshold` 次连不上 adb server 时执行一次 `adb start-server`，带冷却防抖（并发流不会风暴拉起）。
 
-### 快速开始
+### 下载预编译版本
+
+每个 tag 会构建三个预编译单文件（看 [Releases](https://github.com/zfouzfou/adblog_tool/releases)）：
+
+| 文件 | 平台 | 说明 |
+|---|---|---|
+| `adblog-windows-amd64.exe` | Windows x64 | 双击/命令行运行 |
+| `adblog-linux-amd64` | Linux x86_64 | 静态链接（CGO 关闭） |
+| `adblog-linux-arm64` | Linux aarch64 | 静态链接，适合 ARM64 设备/主机 |
+| `SHA256SUMS` | 校验和 | `sha256sum -c SHA256SUMS` |
+
+`adblog -h` 第一行会显示版本号（例如 `adblog v1.0 - ...`）。
+
+## 快速开始
 
 需要 Go 1.21+。
 
@@ -276,7 +289,20 @@ go test -race -count=1 ./...     # 含假 ADB server 的集成测试
 - **No orphan processes on the device**: every stream is started as `echo $$ >/tmp/adblog_<stream>.pid 2>/dev/null; exec sh -c '<cmd>'` (`$$` becomes the PID of the command after `exec`); on disconnect, idle-timeout reconnect, stream removal and graceful exit a `kill $(cat pid)` cleanup command is sent. After a hard kill (Task Manager end task, power loss) the next start of that stream kills the previous PID from the pid file first.
 - **adb server self-healing**: optional `auto_restart` runs `adb start-server` once after `restart_threshold` consecutive failures, with a cooldown so concurrent streams cannot storm it.
 
-### Quick start
+### Prebuilt binaries
+
+Every tag builds three single-file binaries (see [Releases](https://github.com/zfouzfou/adblog_tool/releases)):
+
+| file | platform | notes |
+|---|---|---|
+| `adblog-windows-amd64.exe` | Windows x64 | run from a terminal or double-click |
+| `adblog-linux-amd64` | Linux x86_64 | statically linked (CGO off) |
+| `adblog-linux-arm64` | Linux aarch64 | statically linked, for ARM64 hosts/devices |
+| `SHA256SUMS` | checksums | `sha256sum -c SHA256SUMS` |
+
+`adblog -h` prints the version on its first line (e.g. `adblog v1.0 - ...`).
+
+## Quick start
 
 Requires Go 1.21+.
 
