@@ -523,7 +523,7 @@ func TestIndexEmbedded(t *testing.T) {
 	if len(indexHTML) < 2000 {
 		t.Fatalf("index.html not embedded: %d bytes", len(indexHTML))
 	}
-	for _, want := range []string{`id="btn_sync"`, `id="btn_save"`, `id="btn_fill_defaults"`, "日志输出目录前缀", "每 3 秒自动刷新", "已抓完", "抓取中", "重连中", "空闲超时", "定时写盘间隔", "立即保存所有LOG", "恢复默认流", "填入内置默认值", "输入框里显示的就是", "无法连接到 adblog 服务", `id="conn_warn"`} {
+	for _, want := range []string{`id="btn_sync"`, `id="btn_save"`, `id="btn_fill_defaults"`, "日志输出目录前缀", "每 3 秒自动刷新", "已抓完", "抓取中", "重连中", "interval 重复间隔", "st-interval", "空闲超时", "定时写盘间隔", "立即保存所有LOG", "恢复默认流", "填入内置默认值", "输入框里显示的就是", "无法连接到 adblog 服务", `id="conn_warn"`} {
 		if !bytes.Contains(indexHTML, []byte(want)) {
 			t.Fatalf("index.html missing %q", want)
 		}
@@ -566,6 +566,16 @@ func TestCompileValidation(t *testing.T) {
 	bad3.Server = "127.0.0.1" // no port
 	if _, err := compileConfig(bad3, "s"); err == nil {
 		t.Fatalf("server without port accepted")
+	}
+	bad4 := defaultConfig()
+	bad4.Streams = []StreamConfig{{Name: "x", Cmd: "dmesg", Interval: "oops"}}
+	if _, err := compileConfig(bad4, "s"); err == nil {
+		t.Fatalf("bad interval accepted")
+	}
+	bad5 := defaultConfig()
+	bad5.Streams = []StreamConfig{{Name: "x", Cmd: "dmesg", Interval: "-5s"}}
+	if _, err := compileConfig(bad5, "s"); err == nil {
+		t.Fatalf("negative interval accepted")
 	}
 }
 
@@ -1065,6 +1075,61 @@ func TestAPIConfigRoundTripAndHotApply(t *testing.T) {
 // ---------------------------------------------------------------------------
 // misc regression tests
 // ---------------------------------------------------------------------------
+
+// A stream with interval set must re-run a non-blocking command periodically
+// and stay "up" (never done) while doing so.
+func TestIntervalStreamRepeats(t *testing.T) {
+	f := newFakeADB(t)
+	cfg := testConfig(f.addr, t.TempDir())
+	cfg.Streams = []StreamConfig{{Name: "poll", Cmd: "oneshot", Timeout: "2s", Interval: "150ms"}}
+	m, _, _ := startTestManager(t, cfg)
+	waitFor(t, "watcher", func() bool { return f.watchConnCount() >= 1 })
+	f.setDevice("DEV_I", "device")
+	waitFor(t, "poll ran 3 times", func() bool { return f.totalCount("exec|DEV_I|oneshot") >= 3 })
+
+	st := m.Status()
+	var got *apiStream
+	for i := range st.Devices {
+		if st.Devices[i].Serial != "DEV_I" {
+			continue
+		}
+		for j := range st.Devices[i].Streams {
+			if st.Devices[i].Streams[j].Name == "poll" {
+				got = &st.Devices[i].Streams[j]
+			}
+		}
+	}
+	if got == nil {
+		t.Fatalf("poll stream missing in status: %+v", st.Devices)
+	}
+	if got.State != "up" || got.Interval != "150ms" {
+		t.Fatalf("interval stream state=%q interval=%q, want up/150ms", got.State, got.Interval)
+	}
+	// rate must not explode: roughly one run per interval
+	time.Sleep(300 * time.Millisecond)
+	if n := f.totalCount("exec|DEV_I|oneshot"); n < 3 || n > 12 {
+		t.Fatalf("unexpected run count %d for 150ms interval", n)
+	}
+	if got.TotalBytes == 0 {
+		t.Fatalf("interval stream produced no output")
+	}
+
+	// clearing the interval turns it back into a one-shot stream
+	next := cloneConfig(cfg)
+	next.Streams[0].Interval = ""
+	m.ApplyConfig(applyCfg(t, m, next))
+	waitFor(t, "poll becomes done", func() bool {
+		s := m.Status()
+		for _, d := range s.Devices {
+			for _, x := range d.Streams {
+				if x.Name == "poll" {
+					return x.State == "done"
+				}
+			}
+		}
+		return false
+	})
+}
 
 // Turning auto_restart on from the web console must work without restarting
 // the process: the restarter goroutine is always running and only noteDialFail

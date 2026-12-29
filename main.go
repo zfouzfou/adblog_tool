@@ -54,9 +54,14 @@ const (
 // overrides mean "inherit the global setting" (timeout "0" disables the idle
 // check for that stream only).
 type StreamConfig struct {
-	Name     string `json:"name"`
-	Cmd      string `json:"cmd"`
-	Timeout  string `json:"timeout"`
+	Name    string `json:"name"`
+	Cmd     string `json:"cmd"`
+	Timeout string `json:"timeout"`
+	// Interval > 0 turns the stream into a periodic snapshot: the command is
+	// run again every interval even though it exits on its own. Empty/0 keeps
+	// the default behaviour (follow until disconnect, or run once if the
+	// command exits).
+	Interval string `json:"interval"`
 	RotateMB int    `json:"rotate_mb"`
 	MaxFiles int    `json:"max_files"`
 }
@@ -272,6 +277,7 @@ type resolvedStream struct {
 	name        string
 	cmd         string
 	timeout     time.Duration
+	interval    time.Duration // >0: repeat the command every interval
 	rotateBytes int64
 	maxFiles    int
 	key         string // fingerprint; a change restarts only this stream
@@ -449,8 +455,19 @@ func compileConfig(c *Config, stamp string) (*runtimeConfig, error) {
 			}
 			timeout = d
 		}
+		var interval time.Duration
+		if s := strings.TrimSpace(sc.Interval); s != "" {
+			d, err := time.ParseDuration(s)
+			if err != nil {
+				return nil, fmt.Errorf("stream %q interval: bad duration %q", name, s)
+			}
+			if d < 0 {
+				return nil, fmt.Errorf("stream %q interval: negative duration %q", name, s)
+			}
+			interval = d
+		}
 		rs := &resolvedStream{
-			name: name, cmd: cmd, timeout: timeout,
+			name: name, cmd: cmd, timeout: timeout, interval: interval,
 			rotateBytes: rt.rotateBytes, maxFiles: rt.maxFiles,
 		}
 		if sc.RotateMB > 0 {
@@ -459,7 +476,8 @@ func compileConfig(c *Config, stamp string) (*runtimeConfig, error) {
 		if sc.MaxFiles > 0 {
 			rs.maxFiles = sc.MaxFiles
 		}
-		rs.key = fmt.Sprintf("%s\x00%s\x00%v\x00%d\x00%s", name, cmd, rt.useExec, int64(timeout), rt.outDir)
+		rs.key = fmt.Sprintf("%s\x00%s\x00%v\x00%d\x00%s\x00%d",
+			name, cmd, rt.useExec, int64(timeout), rt.outDir, int64(interval))
 		rt.streams = append(rt.streams, rs)
 		rt.streamMap[name] = rs
 	}
@@ -1483,6 +1501,7 @@ func (m *Manager) runStream(ctx context.Context, serial, name string, rt *runtim
 			rw.SetOptions(rt.hostTS, rt.markers, rs.rotateBytes, rs.maxFiles)
 		}
 		buf := make([]byte, rt.bufSize)
+		runStart := time.Now()
 		hs, err := m.streamOnce(ctx, rw, serial, rs, rt, buf, st)
 		if ctx.Err() != nil {
 			if hs {
@@ -1496,6 +1515,18 @@ func (m *Manager) runStream(ctx context.Context, serial, name string, rt *runtim
 		// re-running it would only duplicate output.
 		if errors.Is(err, errStreamEnd) {
 			if state, serverOK := m.probeDeviceState(ctx, serial); serverOK {
+				if rs.interval > 0 && state == "device" {
+					// Periodic snapshot stream: run the command again every
+					// interval; it stays "up" and is never marked done.
+					st.setErr("")
+					if wait := rs.interval - time.Since(runStart); wait > 0 {
+						if !sleepCtx(ctx, wait) {
+							return
+						}
+					}
+					backoff = rt.backoffMin
+					continue
+				}
 				st.setErr("command exited")
 				st.setUp(false)
 				st.setDone(true)
@@ -1597,7 +1628,10 @@ func (m *Manager) streamOnce(ctx context.Context, rw *RotatingWriter, serial str
 	st.setErr("")
 	st.setUp(true)
 	rw.resetCRState()
-	if n := atomic.LoadUint64(&st.reconn); n > 0 {
+	if rs.interval > 0 {
+		// periodic snapshot: one marker per run keeps the boundaries readable
+		rw.EventMarker("RUN", fmt.Sprintf("stream=%s, cmd=%q", rs.name, rs.cmd))
+	} else if n := atomic.LoadUint64(&st.reconn); n > 0 {
 		rw.EventMarker("RECONNECTED", fmt.Sprintf("attempt=%d", n))
 	} else {
 		rw.EventMarker("CONNECTED", fmt.Sprintf("stream=%s, cmd=%q", rs.name, rs.cmd))
@@ -1649,6 +1683,7 @@ type apiStream struct {
 	Name       string  `json:"name"`
 	Cmd        string  `json:"cmd"`
 	Timeout    string  `json:"timeout"`
+	Interval   string  `json:"interval"`
 	State      string  `json:"state"`
 	RateKBs    float64 `json:"rate_kbs"`
 	TotalBytes uint64  `json:"total_bytes"`
@@ -1733,6 +1768,9 @@ func (m *Manager) Status() statusResp {
 				}
 				if rs := rt.streamMap[name]; rs != nil {
 					as.Cmd = rs.cmd
+					if rs.interval > 0 {
+						as.Interval = rs.interval.String()
+					}
 					if rs.timeout > 0 {
 						as.Timeout = rs.timeout.String()
 					} else {

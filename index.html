@@ -260,6 +260,7 @@
     <p class="hint">每条流是“在设备上跑一条命令，把输出写到 &lt;输出目录&gt;/&lt;设备&gt;/&lt;流名&gt;/ 下”。
       <b>cmd</b> 写设备上要执行的命令（如 logread -f、cat /proc/kmsg）；命令若自己执行完退出（如不带 -f 的 logread）该流会标记 done 且不会重复执行；
       <b>timeout</b> 留空=继承全局，填 0=这条流永不因空闲被判定掉线（内核日志用 0）；
+      <b>interval</b> 填了（如 10s）= 这条命令每 10 秒重新执行一次（适合 df / dmesg 这类执行完就退出的命令做周期快照，每条输出前写一行 RUN 标记），留空=按原语义（持续跟随，或执行完即“已抓完”）；
       <b>rotate_mb / max_files</b> 填 0=继承全局。</p>
     <div class="toolbar">
       <button id="btn_add_stream">+ 添加一条流</button>
@@ -267,8 +268,9 @@
     </div>
     <table>
       <thead>
-        <tr><th style="width:16%">name 流名</th><th>cmd 设备上执行的命令</th><th style="width:12%">timeout 空闲超时</th>
-            <th style="width:12%">rotate_mb 单文件MB</th><th style="width:12%">max_files 保留个数</th><th style="width:60px"></th></tr>
+        <tr><th style="width:14%">name 流名</th><th>cmd 设备上执行的命令</th><th style="width:11%">timeout 空闲超时</th>
+            <th style="width:11%">interval 重复间隔</th>
+            <th style="width:11%">rotate_mb 单文件MB</th><th style="width:11%">max_files 保留个数</th><th style="width:60px"></th></tr>
       </thead>
       <tbody id="stream_body"></tbody>
     </table>
@@ -297,12 +299,12 @@ const BOOLS = ['use_exec', 'auto_restart', 'watch', 'host_ts', 'event_markers'];
 let cfg = null;       // current config loaded from /api/config
 let statusData = null;
 const PRESET = [
-  { name: 'logread', cmd: 'logread -f', timeout: '60s', rotate_mb: 0, max_files: 0 },
-  { name: 'kmsg', cmd: 'cat /proc/kmsg', timeout: '0', rotate_mb: 0, max_files: 0 },
-  { name: 'dmesg', cmd: 'dmesg', timeout: '0', rotate_mb: 0, max_files: 0 },
-  { name: 'meminfo', cmd: 'cat /proc/meminfo', timeout: '0', rotate_mb: 0, max_files: 0 },
-  { name: 'df', cmd: 'df -Th && mount', timeout: '0', rotate_mb: 0, max_files: 0 },
-  { name: 'vendor_info', cmd: 'cat /etc/vendor_info', timeout: '0', rotate_mb: 0, max_files: 0 }
+  { name: 'logread', cmd: 'logread -f', timeout: '60s', interval: '', rotate_mb: 0, max_files: 0 },
+  { name: 'kmsg', cmd: 'cat /proc/kmsg', timeout: '0', interval: '', rotate_mb: 0, max_files: 0 },
+  { name: 'dmesg', cmd: 'dmesg', timeout: '0', interval: '', rotate_mb: 0, max_files: 0 },
+  { name: 'meminfo', cmd: 'cat /proc/meminfo', timeout: '0', interval: '', rotate_mb: 0, max_files: 0 },
+  { name: 'df', cmd: 'df -Th && mount', timeout: '0', interval: '', rotate_mb: 0, max_files: 0 },
+  { name: 'vendor_info', cmd: 'cat /etc/vendor_info', timeout: '0', interval: '', rotate_mb: 0, max_files: 0 }
 ];
 
 function esc(s) {
@@ -358,7 +360,7 @@ function renderStatus() {
       const cls = st.state === 'up' ? 'up' : (st.state === 'done' ? 'done' : 'down');
       rows += `<tr>
         <td>${devLabel}</td>
-        <td><b>${esc(st.name)}</b><div class="meta mono">${esc(st.cmd)}</div></td>
+        <td><b>${esc(st.name)}</b><div class="meta mono">${esc(st.cmd)}</div>${st.interval ? `<div class="meta">每 ${esc(st.interval)} 重复执行</div>` : ''}</td>
         <td><span class="pulse ${cls}"></span><span class="${cls}">${esc(STATE_CN[st.state] || st.state)}</span></td>
         <td>${(Number(st.rate_kbs) || 0).toFixed(1)} KB/s</td>
         <td>${fmtBytes(st.total_bytes)}</td>
@@ -471,6 +473,7 @@ function streamRowHtml(st) {
     <td><input class="st-name" value="${esc(st.name || '')}" placeholder="logread"></td>
     <td><input class="st-cmd" value="${esc(st.cmd || '')}" placeholder="logread -f"></td>
     <td><input class="st-timeout" value="${esc(t)}" placeholder="继承全局"></td>
+    <td><input class="st-interval" value="${esc(st.interval || '')}" placeholder="留空=不重复"></td>
     <td><input class="st-rotate" type="number" value="${Number(st.rotate_mb) || 0}"></td>
     <td><input class="st-max" type="number" value="${Number(st.max_files) || 0}"></td>
     <td><button class="danger btn-del">删</button></td>
@@ -525,6 +528,7 @@ function collectConfig() {
       name: name,
       cmd: cmd,
       timeout: tr.querySelector('.st-timeout').value.trim(),
+      interval: tr.querySelector('.st-interval').value.trim(),
       rotate_mb: Number(tr.querySelector('.st-rotate').value) || 0,
       max_files: Number(tr.querySelector('.st-max').value) || 0
     });
@@ -603,7 +607,7 @@ $('btn_fill_defaults').onclick = async () => {
 };
 $('btn_add_stream').onclick = () => {
   const body = $('stream_body');
-  body.insertAdjacentHTML('beforeend', streamRowHtml({ name: '', cmd: '', timeout: '', rotate_mb: 0, max_files: 0 }));
+  body.insertAdjacentHTML('beforeend', streamRowHtml({ name: '', cmd: '', timeout: '', interval: '', rotate_mb: 0, max_files: 0 }));
   body.querySelectorAll('.btn-del').forEach(b => { b.onclick = () => b.closest('tr').remove(); });
 };
 $('btn_fill_preset').onclick = () => {
