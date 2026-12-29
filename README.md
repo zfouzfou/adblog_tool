@@ -164,7 +164,7 @@ GOOS=darwin  GOARCH=arm64 go build -ldflags="-s -w" -o adblog-darwin-arm64 .
 | 方法与路径 | 说明 |
 |---|---|
 | `GET /` | 内嵌的 Web 控制台页面 |
-| `GET /api/status` | JSON：`time/uptime_sec/goroutines/server/out_dir/host_ts/event_markers/devices[]`；每个设备含 `serial/alias/state/managed/streams[]`，每条流含 `name/cmd/timeout/state/rate_kbs/total_bytes/reconnects/last_error/file/path` |
+| `GET /api/status` | JSON：`time/uptime_sec/goroutines/server/out_dir/host_ts/event_markers/devices[]/problems[]`；每个设备含 `serial/alias/state/managed/streams[]`，每条流含 `name/cmd/timeout/interval/state/rate_kbs/total_bytes/reconnects/last_error/file/path`；`problems[]` 是未就绪项的诊断提示（`code/level/text`，如 `adb_server_unreachable`、`adb_binary_missing`、`no_devices`、`device_not_ready`、`whitelist_excludes_device`） |
 | `GET /api/config` | 当前配置（即磁盘上的 `adblog.json`） |
 | `PUT /api/config` | 校验 → 原子保存（临时文件 + rename）→ 热应用；返回 `{"ok":true,"config":{...}}`，校验失败返回 400 及原因 |
 | `GET /api/defaults` | 当前版本的内置默认配置（供页面"填入内置默认值"使用） |
@@ -222,6 +222,27 @@ go test -race -count=1 ./...     # 含假 ADB server 的集成测试
 ```
 
 测试不依赖真机，内置一个进程内 fake ADB server（支持 track-devices 推送、失败注入、一次性命令、流输出等）。
+
+### 缺失依赖 / 未就绪时的提示
+
+启动依赖只有两样：**一个在跑的 adb server** 与**设备上的 adbd**。缺任何一样时，终端只打一次“hint: ...”说明缺什么、该怎么修，Web 页面顶部同时出现醒目提示条（`/api/status` 的 `problems[]` 也会给出同样的信息），恢复后自动消失：
+
+| 情况 | 提示 code | 页面/终端告诉你做什么 |
+|---|---|---|
+| adb server 连不上（未运行或地址不对） | `adb_server_unreachable` | 执行 `adb start-server`（或启动你设备工具自带的 adb server）；或在配置里改 `server`；或打开 `auto_restart` 并填好 `adb_path` |
+| `auto_restart` 打开但找不到 adb 命令 | `adb_binary_missing` | 安装 Android platform-tools（让 `adb` 在 PATH 中），或把 `adb_path` 改成 adb 可执行文件的完整路径 |
+| adb server 在线但没有任何设备 | `no_devices` | 检查设备 USB 连接、设备上的 `adbd` 是否在跑；`adb devices` 应显示为 `device` |
+| 设备处于 `unauthorized` / `offline` / `recovery` | `device_not_ready` | 按状态修复（确认设备侧 ADB 授权 / 重新插拔 / 重启 adbd）；变成 `device` 后自动开始抓取 |
+| 设备在线但被白名单排除 | `whitelist_excludes_device` | 在页面勾选该设备，或把 `serials` 清空（= 抓取所有在线设备） |
+
+终端示例：
+
+```
+2026-12-29 13:30:01.100 hint: adb server unreachable at 127.0.0.1:5037 (dial tcp 127.0.0.1:5037: connectex: No connection could be made ...) -- start it with 'adb start-server' (or the adb server your device tools use), check the 'server' setting, or enable auto_restart with a valid adb_path
+2026-12-29 13:31:10.200 hint: adb server 127.0.0.1:5037 reports no devices -- connect the device over USB and make sure adbd is running on it ('adb devices' should list it as 'device')
+2026-12-29 13:31:20.300 hint: device 0123456789ABCDEF is unauthorized -- confirm the ADB authorization on the device side (or restart adbd / replug); it is captured automatically once its state becomes 'device'
+2026-12-29 13:32:00.400 hint: adb server reachable again at 127.0.0.1:5037
+```
 
 ### 常见问题
 
@@ -357,7 +378,7 @@ Key points:
 | method / path | meaning |
 |---|---|
 | `GET /` | embedded console page |
-| `GET /api/status` | JSON: `time/uptime_sec/goroutines/server/out_dir/host_ts/event_markers/devices[]`; device: `serial/alias/state/managed/streams[]`; stream: `name/cmd/timeout/state/rate_kbs/total_bytes/reconnects/last_error/file/path` |
+| `GET /api/status` | JSON: `time/uptime_sec/goroutines/server/out_dir/host_ts/event_markers/devices[]/problems[]`; device: `serial/alias/state/managed/streams[]`; stream: `name/cmd/timeout/interval/state/rate_kbs/total_bytes/reconnects/last_error/file/path`; `problems[]` holds readiness diagnostics (`code/level/text`, e.g. `adb_server_unreachable`, `adb_binary_missing`, `no_devices`, `device_not_ready`, `whitelist_excludes_device`) |
 | `GET /api/config` | current config (same as `adblog.json` on disk) |
 | `PUT /api/config` | validate → atomic save (temp file + rename) → hot apply; returns `{"ok":true,"config":{...}}` or 400 with a reason |
 | `GET /api/defaults` | built-in defaults used by "填入内置默认值" |
@@ -392,6 +413,18 @@ go test -race -count=1 ./...
 ```
 
 Tests need no real hardware; they use an in-process fake ADB server (track-devices pushes, failure injection, one-shot commands, streaming).
+
+### Diagnostics when a prerequisite is missing
+
+The tool only needs two things: **a running adb server** and **adbd on the device**. When one is missing, the console logs a single `hint: ...` line explaining what is wrong and how to fix it, the web console shows the same text in a banner (`/api/status` → `problems[]`), and the banner disappears automatically once the condition clears:
+
+| condition | problem code | what the hint tells you to do |
+|---|---|---|
+| adb server unreachable (not running / wrong address) | `adb_server_unreachable` | run `adb start-server` (or start the adb server your device tools use), fix `server` in the config, or enable `auto_restart` with a valid `adb_path` |
+| `auto_restart` on but adb binary not found | `adb_binary_missing` | install Android platform-tools (adb on PATH) or set `adb_path` to the full path of adb |
+| adb server up but no device at all | `no_devices` | check the USB cable and that adbd runs on the device; `adb devices` should list it as `device` |
+| device is `unauthorized` / `offline` / `recovery` | `device_not_ready` | fix per state (confirm ADB authorization on the device / replug / restart adbd); capture starts automatically once it is `device` |
+| device online but excluded by the whitelist | `whitelist_excludes_device` | tick the device in the UI or clear `serials` (empty = capture every online device) |
 
 ### FAQ
 

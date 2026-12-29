@@ -1186,6 +1186,98 @@ func TestIntervalJSON(t *testing.T) {
 	}
 }
 
+// Readiness diagnostics: every missing prerequisite must surface an actionable
+// problem in /api/status (and be absent once healthy).
+func TestStatusProblems(t *testing.T) {
+	// 1) adb server unreachable
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	dead := ln.Addr().String()
+	_ = ln.Close()
+	cfgDead := testConfig(dead, t.TempDir())
+	cfgDead.Streams = []StreamConfig{{Name: "logread", Cmd: "logread -f", Timeout: "2s"}}
+	// the dial timeout must be short so the test finishes quickly
+	cfgDead.DialTimeout = "100ms"
+	md, _, _ := startTestManager(t, cfgDead)
+	waitFor(t, "adb_server_unreachable problem", func() bool {
+		for _, pr := range md.Status().Problems {
+			if pr.Code == "adb_server_unreachable" && strings.Contains(pr.Text, "adb start-server") && pr.Level == "error" {
+				return true
+			}
+		}
+		return false
+	})
+
+	// 2) adb binary missing while auto_restart is on
+	cfgBin := testConfig(dead, t.TempDir())
+	cfgBin.Streams = []StreamConfig{{Name: "logread", Cmd: "logread -f", Timeout: "2s"}}
+	cfgBin.DialTimeout = "100ms"
+	cfgBin.AutoRestart = true
+	cfgBin.RestartThreshold = 1
+	cfgBin.RestartCooldown = "1s"
+	cfgBin.AdbPath = "/nonexistent/adb-for-test"
+	mb, _, _ := startTestManager(t, cfgBin)
+	waitFor(t, "adb_binary_missing problem", func() bool {
+		for _, pr := range mb.Status().Problems {
+			if pr.Code == "adb_binary_missing" && strings.Contains(pr.Text, "adb-for-test") {
+				return true
+			}
+		}
+		return false
+	})
+
+	// 3) fake adb: no device, unauthorized device, whitelist exclusion, healthy
+	f := newFakeADB(t)
+	cfg := testConfig(f.addr, t.TempDir())
+	cfg.Serials = []string{"DEV_W"}
+	m, _, _ := startTestManager(t, cfg)
+	waitFor(t, "watcher", func() bool { return f.watchConnCount() >= 1 })
+	waitFor(t, "no_devices problem", func() bool {
+		for _, pr := range m.Status().Problems {
+			if pr.Code == "no_devices" {
+				return true
+			}
+		}
+		return false
+	})
+	f.setDevice("DEV_U", "unauthorized")
+	waitFor(t, "unauthorized hint", func() bool {
+		for _, pr := range m.Status().Problems {
+			if pr.Code == "device_not_ready" && strings.Contains(pr.Text, "unauthorized") && strings.Contains(pr.Text, "DEV_U") {
+				return true
+			}
+		}
+		return false
+	})
+	f.setDevice("DEV_U", "device")
+	waitFor(t, "whitelist exclusion hint", func() bool {
+		for _, pr := range m.Status().Problems {
+			if pr.Code == "whitelist_excludes_device" && strings.Contains(pr.Text, "DEV_U") {
+				return true
+			}
+		}
+		return false
+	})
+	// whitelist the device: it gets captured and all problems disappear
+	next := cloneConfig(cfg)
+	next.Serials = []string{"DEV_U"}
+	m.ApplyConfig(applyCfg(t, m, next))
+	waitFor(t, "captured and healthy", func() bool {
+		st := m.Status()
+		if len(st.Problems) != 0 {
+			return false
+		}
+		for _, d := range st.Devices {
+			if d.Serial == "DEV_U" && d.Managed {
+				return true
+			}
+		}
+		return false
+	})
+}
+
 // Turning auto_restart on from the web console must work without restarting
 // the process: the restarter goroutine is always running and only noteDialFail
 // consults the live config.

@@ -70,6 +70,9 @@
   .legend { display: flex; gap: 18px; flex-wrap: wrap; margin-bottom: 10px; color: var(--muted); font-size: 12px; }
   .banner { background: #4a2a12; border: 1px solid #8a5a1a; color: #ffd28a; padding: 10px 14px;
             border-radius: 8px; margin-bottom: 16px; font-size: 13px; line-height: 1.6; }
+  .banner.err { background: #4a1c1f; border-color: #8a2f35; color: #ffb4b4; }
+  .banner.info { background: #1c2a3a; border-color: #2f5580; color: #b6d4ff; }
+  #problems .banner { margin-bottom: 10px; }
 </style>
 </head>
 <body>
@@ -87,6 +90,8 @@
 </header>
 
 <main>
+  <div id="problems"></div>
+
   <div id="conn_warn" class="banner" style="display:none">
     ⚠ 无法连接到 adblog 服务（窗口被关闭或进程已退出）/ Cannot reach adblog (window closed or process exited).<br>
     下面显示的是最后一次成功读取的数据（<span id="conn_time">-</span>），数据已不再更新；重新启动 adblog 后本页面会自动恢复刷新。<br>
@@ -353,6 +358,13 @@ function renderStatus() {
   $('h_goroutines').textContent = s.goroutines;
   $('h_hostts').textContent = s.host_ts ? '开 on' : '关 off';
   $('h_markers').textContent = s.event_markers ? '开 on' : '关 off';
+
+  const probs = s.problems || [];
+  const pb = $('problems');
+  pb.innerHTML = probs.map(p => {
+    const cls = p.level === 'error' ? 'err' : (p.level === 'info' ? 'info' : '');
+    return `<div class="banner ${cls}">⚠ ${esc(p.text)}</div>`;
+  }).join('');
 
   const body = $('status_body');
   let rows = '';

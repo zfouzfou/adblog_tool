@@ -1112,6 +1112,13 @@ type Manager struct {
 	outMu     sync.Mutex
 	outPrefix string
 	outStamp  string
+
+	diagMu       sync.Mutex
+	adbDown      bool
+	adbErrText   string
+	adbBinErr    string
+	hintedNoDev  bool
+	hintedStates map[string]string
 }
 
 func newManager(ctx context.Context) *Manager {
@@ -1357,10 +1364,68 @@ func (m *Manager) applyList(list string) {
 			present[f[0]] = f[1]
 		}
 	}
+	rt := m.rt.Load()
 	m.mu.Lock()
 	m.present = present
-	m.reconcileLocked(m.rt.Load(), false)
+	m.reconcileLocked(rt, false)
 	m.mu.Unlock()
+	m.logListHints(rt, present)
+}
+
+// logListHints prints actionable one-shot hints for devices that are present
+// but not being captured (offline/unauthorized), excluded by the whitelist, or
+// when no device is connected at all.
+func (m *Manager) logListHints(rt *runtimeConfig, present map[string]string) {
+	m.diagMu.Lock()
+	defer m.diagMu.Unlock()
+	if m.hintedStates == nil {
+		m.hintedStates = map[string]string{}
+	}
+	anyDevice := false
+	for serial, st := range present {
+		if st == "device" {
+			anyDevice = true
+			delete(m.hintedStates, serial)
+			if !rt.allowed(serial) {
+				key := "wl:" + serial
+				if m.hintedStates[key] == "" {
+					m.hintedStates[key] = "1"
+					logf("hint: device %s is online but not in the whitelist (serials) -- add it there or clear the whitelist to capture it", serial)
+				}
+			}
+			continue
+		}
+		if m.hintedStates[serial] == st {
+			continue
+		}
+		m.hintedStates[serial] = st
+		if st == "unauthorized" {
+			logf("hint: device %s is unauthorized -- confirm the ADB authorization on the device side (or restart adbd / replug); it is captured automatically once its state becomes 'device'", serial)
+		} else {
+			logf("hint: device %s is %s -- replug it or restart adbd; it is captured once its state is 'device'", serial, st)
+		}
+	}
+	for serial := range m.hintedStates {
+		if strings.HasPrefix(serial, "wl:") {
+			if st, ok := present[strings.TrimPrefix(serial, "wl:")]; !ok || st != "device" {
+				delete(m.hintedStates, serial)
+			}
+			continue
+		}
+		if _, ok := present[serial]; !ok {
+			delete(m.hintedStates, serial)
+		}
+	}
+	if !anyDevice {
+		if !m.hintedNoDev {
+			m.hintedNoDev = true
+			if len(present) == 0 {
+				logf("hint: adb server %s reports no devices -- connect the device over USB and make sure adbd is running on it ('adb devices' should list it as 'device')", rt.server)
+			}
+		}
+	} else {
+		m.hintedNoDev = false
+	}
 }
 
 // ---- watcher ----
@@ -1393,7 +1458,7 @@ func (m *Manager) watchOnce(ctx context.Context) (bool, error) {
 	rt := m.rt.Load()
 	conn, err := dialADB(ctx, rt.server, rt.dialTimeout)
 	if err != nil {
-		m.noteDialFail()
+		m.noteDialFail(err)
 		return false, err
 	}
 	done := make(chan struct{})
@@ -1432,7 +1497,7 @@ func (m *Manager) discoverOnce(ctx context.Context) {
 	rt := m.rt.Load()
 	conn, err := dialADB(ctx, rt.server, rt.dialTimeout)
 	if err != nil {
-		m.noteDialFail()
+		m.noteDialFail(err)
 		logf("discover: %v", err)
 		return
 	}
@@ -1465,8 +1530,9 @@ func (m *Manager) discoverOnce(ctx context.Context) {
 
 // ---- adb server restart (debounced) ----
 
-func (m *Manager) noteDialFail() {
+func (m *Manager) noteDialFail(err error) {
 	rt := m.rt.Load()
+	m.noteServerDown(rt, err)
 	if !rt.autoRestart {
 		return
 	}
@@ -1479,7 +1545,34 @@ func (m *Manager) noteDialFail() {
 	}
 }
 
-func (m *Manager) noteDialOK() { atomic.StoreInt64(&m.dialFail, 0) }
+func (m *Manager) noteDialOK() {
+	atomic.StoreInt64(&m.dialFail, 0)
+	m.diagMu.Lock()
+	was := m.adbDown
+	m.adbDown = false
+	m.adbErrText = ""
+	m.diagMu.Unlock()
+	if was {
+		logf("hint: adb server reachable again at %s", m.rt.Load().server)
+	}
+}
+
+// noteServerDown records that the adb server could not be reached and logs an
+// actionable hint once per outage (not on every retry).
+func (m *Manager) noteServerDown(rt *runtimeConfig, err error) {
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
+	m.diagMu.Lock()
+	first := !m.adbDown
+	m.adbDown = true
+	m.adbErrText = msg
+	m.diagMu.Unlock()
+	if first {
+		logf("hint: adb server unreachable at %s (%s) -- start it with 'adb start-server' (or the adb server your device tools use), check the 'server' setting, or enable auto_restart with a valid adb_path", rt.server, msg)
+	}
+}
 
 func (m *Manager) restarter() {
 	for {
@@ -1500,9 +1593,15 @@ func (m *Manager) restarter() {
 
 func (m *Manager) startAdbServer(rt *runtimeConfig) {
 	if _, err := exec.LookPath(rt.adbPath); err != nil {
-		logf("adb restart: binary %q not found: %v", rt.adbPath, err)
+		m.diagMu.Lock()
+		m.adbBinErr = err.Error()
+		m.diagMu.Unlock()
+		logf("adb restart: binary %q not found: %v -- hint: install adb (Android platform-tools, e.g. 'adb' in PATH) or set adb_path to the full path of adb", rt.adbPath, err)
 		return
 	}
+	m.diagMu.Lock()
+	m.adbBinErr = ""
+	m.diagMu.Unlock()
 	ctx, cancel := context.WithTimeout(m.root, 30*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, rt.adbPath, "start-server").CombinedOutput()
@@ -1639,7 +1738,7 @@ func (m *Manager) probeDeviceState(ctx context.Context, serial string) (string, 
 func (m *Manager) streamOnce(ctx context.Context, rw *RotatingWriter, serial string, rs *resolvedStream, rt *runtimeConfig, buf []byte, st *statEntry) (bool, error) {
 	conn, err := dialADB(ctx, rt.server, rt.dialTimeout)
 	if err != nil {
-		m.noteDialFail()
+		m.noteDialFail(err)
 		return false, err
 	}
 	done := make(chan struct{})
@@ -1748,15 +1847,24 @@ type apiDevice struct {
 	Streams []apiStream `json:"streams"`
 }
 
+// apiProblem is one readiness problem with an actionable hint. Text is
+// bilingual (Chinese / English) because it is rendered directly in the UI.
+type apiProblem struct {
+	Code  string `json:"code"`
+	Level string `json:"level"` // error | warn | info
+	Text  string `json:"text"`
+}
+
 type statusResp struct {
-	Time       string      `json:"time"`
-	UptimeSec  int         `json:"uptime_sec"`
-	Goroutines int         `json:"goroutines"`
-	Server     string      `json:"server"`
-	OutDir     string      `json:"out_dir"`
-	HostTS     bool        `json:"host_ts"`
-	Markers    bool        `json:"event_markers"`
-	Devices    []apiDevice `json:"devices"`
+	Time       string       `json:"time"`
+	UptimeSec  int          `json:"uptime_sec"`
+	Goroutines int          `json:"goroutines"`
+	Server     string       `json:"server"`
+	OutDir     string       `json:"out_dir"`
+	HostTS     bool         `json:"host_ts"`
+	Markers    bool         `json:"event_markers"`
+	Devices    []apiDevice  `json:"devices"`
+	Problems   []apiProblem `json:"problems"`
 }
 
 func (m *Manager) Status() statusResp {
@@ -1777,6 +1885,10 @@ func (m *Manager) Status() statusResp {
 		paths[rw.serial+"/"+rw.stream] = rw.CurrentPath()
 	}
 	m.mu.Lock()
+	present := make(map[string]string, len(m.present))
+	for k, v := range m.present {
+		present[k] = v
+	}
 	all := map[string]bool{}
 	for s := range m.present {
 		all[s] = true
@@ -1845,7 +1957,86 @@ func (m *Manager) Status() statusResp {
 			resp.Devices[i].Streams = []apiStream{}
 		}
 	}
+	resp.Problems = m.buildProblems(rt, present, resp.Devices)
+	if resp.Problems == nil {
+		resp.Problems = []apiProblem{}
+	}
 	return resp
+}
+
+// buildProblems turns the current readiness state into actionable hints shown
+// in the console and in /api/status: unreachable adb server, missing adb
+// binary, devices stuck in offline/unauthorized, whitelist exclusions and the
+// "no device at all" case. Texts are bilingual because the UI renders them.
+func (m *Manager) buildProblems(rt *runtimeConfig, present map[string]string, devices []apiDevice) []apiProblem {
+	var out []apiProblem
+	m.diagMu.Lock()
+	adbDown, adbErr, adbBinErr := m.adbDown, m.adbErrText, m.adbBinErr
+	m.diagMu.Unlock()
+
+	if adbDown {
+		out = append(out, apiProblem{Code: "adb_server_unreachable", Level: "error", Text: fmt.Sprintf(
+			"无法连接 ADB Server（%s）：%s。请先启动 adb server，例如执行 \"adb start-server\"，或在配置里把 server 改成正确的地址，或开启 auto_restart 并填好 adb_path。 / Cannot reach the ADB server (%s): %s. Start it first (e.g. run \"adb start-server\"), fix the \"server\" address, or enable auto_restart with a valid adb_path.",
+			rt.server, adbErr, rt.server, adbErr)})
+	}
+	if rt.autoRestart && adbBinErr != "" {
+		out = append(out, apiProblem{Code: "adb_binary_missing", Level: "warn", Text: fmt.Sprintf(
+			"auto_restart 已打开但找不到 adb 命令（adb_path=%q）：%s。请安装 adb（Android platform-tools，保证 adb 在 PATH 中）或把 adb_path 改成 adb 的完整路径。 / auto_restart is on but the adb binary %q was not found: %s. Install adb (platform-tools, on PATH) or set adb_path to its full path.",
+			rt.adbPath, adbBinErr, rt.adbPath, adbBinErr)})
+	}
+
+	anyDevice, anyManaged := false, false
+	var notReady []string
+	for serial, st := range present {
+		if st == "device" {
+			anyDevice = true
+		} else {
+			notReady = append(notReady, serial)
+		}
+	}
+	for _, d := range devices {
+		if d.Managed {
+			anyManaged = true
+			anyDevice = true
+		}
+	}
+	sort.Strings(notReady)
+	for _, serial := range notReady {
+		st := present[serial]
+		zh := "请重新插拔设备或重启设备上的 adbd"
+		en := "replug the device or restart adbd on it"
+		if st == "unauthorized" {
+			zh = "请在设备侧确认 ADB 授权（或重启 adbd / 重新插拔）"
+			en = "confirm the ADB authorization on the device side (or restart adbd / replug)"
+		}
+		out = append(out, apiProblem{Code: "device_not_ready", Level: "warn", Text: fmt.Sprintf(
+			"设备 %s 当前状态是 %s，尚未抓取。请%s；状态变为 device 后会自动开始抓取。 / Device %s is %s and not captured yet: %s. It starts automatically once its state becomes 'device'.",
+			serial, st, zh, serial, st, en)})
+	}
+	if adbDown {
+		return out
+	}
+	if len(rt.serials) > 0 {
+		var excluded []string
+		for serial, st := range present {
+			if st == "device" && !rt.allowed(serial) {
+				excluded = append(excluded, serial)
+			}
+		}
+		sort.Strings(excluded)
+		if len(excluded) > 0 {
+			list := strings.Join(excluded, ", ")
+			out = append(out, apiProblem{Code: "whitelist_excludes_device", Level: "info", Text: fmt.Sprintf(
+				"设备 %s 在线但不在白名单（serials）中，因此没有抓取。要抓它请在页面勾选白名单，或把 serials 清空。 / Device(s) %s are online but not in the whitelist (serials), so they are not captured: tick them in the whitelist or clear serials.",
+				list, list)})
+		}
+	}
+	if !anyDevice && !anyManaged {
+		out = append(out, apiProblem{Code: "no_devices", Level: "warn", Text: fmt.Sprintf(
+			"ADB Server（%s）上没有可用设备。请确认设备已用 USB 连接、设备上的 adbd 正在运行，并且 \"adb devices\" 能看到该设备为 device 状态。 / The ADB server (%s) reports no usable device. Check the USB connection, that adbd is running on the device, and that \"adb devices\" lists it as 'device'.",
+			rt.server, rt.server)})
+	}
+	return out
 }
 
 // ---------------------------------------------------------------------------
@@ -2186,7 +2377,7 @@ Examples:
   adblog -host-ts                          # add host timestamps for this run
 
 Web API:
-  GET  /api/status     dashboard data (devices, streams, rate, errors, goroutines)
+  GET  /api/status     dashboard data (devices, streams, rate, errors, goroutines, problems)
   GET  /api/config     current JSON config
   PUT  /api/config     validate + atomic save + hot apply (diff, no full restart)
   POST /api/sync       flush + fsync all active stream files
